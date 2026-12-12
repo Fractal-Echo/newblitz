@@ -1,0 +1,303 @@
+{
+ "_doc": "League config for tools/make_league_pak.py --league cfp: the 12 teams of the 2026-27 College Football Playoff; the team named it the CFP 2026 Challenge Pak (2026-12-07) (field from secondary reports 2026-12-07; check the official bracket). Bases chosen by layout in build/league_pak_design_kit/cfp/team_map.json. Arcade and Tournament; \"playoff\" is the pak's own bracket (league_rules.h LeaguePlayoff: the app's Playoffs and an exported cart's Playoffs-only season). cpu_skill and ratings from the roster research (build/league_pak_research/cfp/team_bars_and_skill.json, 2026-12-06 snapshot). Real marks, names and rosters stay out of git: this file holds only the team map.",
+ "id": "cfp",
+ "title": "CFP 2026 Challenge",
+ "version": "2026.12.07",
+ "name": "CFP 2026",
+ "modes": [
+  "arcade",
+  "tournament"
+ ],
+ "ladder": [
+  [
+   "BSU",
+   "IOWA"
+  ],
+  [
+   "TTU",
+   "IU"
+  ],
+  [
+   "BYU",
+   "MIAM"
+  ],
+  [
+   "TENN",
+   "TEX"
+  ],
+  [
+   "WAKE",
+   "ND"
+  ],
+  [
+   "UTAH",
+   "UGA"
+  ]
+ ],
+ "ladder_done": [
+  "UGA",
+  "UTAH",
+  "ND",
+  "WAKE"
+ ],
+ "playoff": {
+  "format": "cfp12",
+  "seeds": [
+   "UGA",
+   "UTAH",
+   "ND",
+   "WAKE",
+   "TEX",
+   "TENN",
+   "MIAM",
+   "BYU",
+   "IU",
+   "TTU",
+   "IOWA",
+   "BSU"
+  ],
+  "rounds": [
+   "FIRST ROUND",
+   "QUARTERFINALS",
+   "SEMIFINALS",
+   "CHAMPIONSHIP"
+  ],
+  "title": "CFP CHALLENGE"
+ },
+ "out": "build/league_paks/cfp",
+ "helmet_backwards": "none",
+ "rules": {
+  "name": "CFP Rules",
+  "overtime": "college"
+ },
+ "teams": [
+  {
+   "id": "UGA",
+   "cpu_skill": 11,
+   "base": "WAS",
+   "city": "Georgia",
+   "nickname": "Bulldogs",
+   "select": "Georgia",
+   "abbr": "UGA",
+   "initials": "G",
+   "primary": "#BA0C2F",
+   "secondary": "#000000",
+   "ratings": [
+    3,
+    4,
+    4,
+    5,
+    2
+   ]
+  },
+  {
+   "id": "UTAH",
+   "cpu_skill": 11,
+   "base": "ATL",
+   "city": "Utah",
+   "nickname": "Utes",
+   "select": "Utah",
+   "abbr": "UTA",
+   "initials": "U",
+   "primary": "#CC0000",
+   "secondary": "#000000",
+   "ratings": [
+    4,
+    4,
+    3,
+    2,
+    2
+   ]
+  },
+  {
+   "id": "ND",
+   "cpu_skill": 10,
+   "base": "TB",
+   "city": "Notre Dame",
+   "nickname": "Fighting Irish",
+   "select": "Notre Dame",
+   "abbr": "ND",
+   "initials": "ND",
+   "primary": "#0C2340",
+   "secondary": "#C99700",
+   "ratings": [
+    4,
+    3,
+    5,
+    4,
+    3
+   ]
+  },
+  {
+   "id": "WAKE",
+   "cpu_skill": 10,
+   "base": "SEA",
+   "city": "Wake Forest",
+   "nickname": "Demon Deacons",
+   "select": "Wake Forest",
+   "abbr": "WF",
+   "initials": "WF",
+   "primary": "#000000",
+   "secondary": "#9E7E38",
+   "ratings": [
+    5,
+    2,
+    3,
+    3,
+    3
+   ]
+  },
+  {
+   "id": "TEX",
+   "cpu_skill": 9,
+   "base": "DAL",
+   "city": "Texas",
+   "nickname": "Longhorns",
+   "select": "Texas",
+   "abbr": "TEX",
+   "initials": "TX",
+   "primary": "#BF5700",
+   "secondary": "#FFFFFF",
+   "ratings": [
+    2,
+    1,
+    1,
+    3,
+    4
+   ]
+  },
+  {
+   "id": "TENN",
+   "cpu_skill": 9,
+   "base": "PIT",
+   "city": "Tennessee",
+   "nickname": "Volunteers",
+   "select": "Tennessee",
+   "abbr": "TEN",
+   "initials": "T",
+   "primary": "#FF8200",
+   "secondary": "#FFFFFF",
+   "ratings": [
+    1,
+    5,
+    1,
+    4,
+    5
+   ]
+  },
+  {
+   "id": "MIAM",
+   "cpu_skill": 9,
+   "base": "KC",
+   "city": "Miami",
+   "nickname": "Hurricanes",
+   "select": "Miami",
+   "abbr": "MIA",
+   "initials": "U",
+   "primary": "#005030",
+   "secondary": "#F47321",
+   "ratings": [
+    5,
+    1,
+    2,
+    2,
+    5
+   ]
+  },
+  {
+   "id": "BYU",
+   "cpu_skill": 9,
+   "base": "BUF",
+   "city": "BYU",
+   "nickname": "Cougars",
+   "select": "BYU",
+   "abbr": "BYU",
+   "initials": "BYU",
+   "primary": "#002E5D",
+   "secondary": "#FFFFFF",
+   "ratings": [
+    2,
+    2,
+    3,
+    2,
+    2
+   ]
+  },
+  {
+   "id": "IU",
+   "cpu_skill": 9,
+   "base": "NYG",
+   "city": "Indiana",
+   "nickname": "Hoosiers",
+   "select": "Indiana",
+   "abbr": "IND",
+   "initials": "IU",
+   "primary": "#990000",
+   "secondary": "#EEEDEB",
+   "ratings": [
+    2,
+    2,
+    2,
+    3,
+    1
+   ]
+  },
+  {
+   "id": "TTU",
+   "cpu_skill": 8,
+   "base": "ARI",
+   "city": "Texas Tech",
+   "nickname": "Red Raiders",
+   "select": "Texas Tech",
+   "abbr": "TTU",
+   "initials": "TT",
+   "primary": "#CC0000",
+   "secondary": "#000000",
+   "ratings": [
+    3,
+    3,
+    2,
+    1,
+    3
+   ]
+  },
+  {
+   "id": "IOWA",
+   "cpu_skill": 8,
+   "base": "GB",
+   "city": "Iowa",
+   "nickname": "Hawkeyes",
+   "select": "Iowa",
+   "abbr": "IOW",
+   "initials": "IA",
+   "primary": "#000000",
+   "secondary": "#FFCD00",
+   "ratings": [
+    1,
+    3,
+    4,
+    5,
+    1
+   ]
+  },
+  {
+   "id": "BSU",
+   "cpu_skill": 8,
+   "base": "DEN",
+   "city": "Boise State",
+   "nickname": "Broncos",
+   "select": "Boise St.",
+   "abbr": "BSU",
+   "initials": "BSU",
+   "primary": "#0033A0",
+   "secondary": "#D64309",
+   "ratings": [
+    3,
+    5,
+    5,
+    1,
+    4
+   ]
+  }
+ ]
+}

@@ -61,6 +61,13 @@ namespace blitz::settings_layout {
         {"party", "seeding", "season", false, nullptr},
         {"party", "create", "season", false, nullptr},
         {"party", "standings", "season", false, nullptr},
+        // Teams: Playoffs (playoff.cpp), after Bracket: the bracket screen first (playoff_screen.cpp), then a new bracket's
+        // Format and Field (hidden for a league pak with its own field), Your Team and Create.
+        {"playoffs", "show", "season", false, "PLAYOFFS"},
+        {"playoffs", "format", "season", false, nullptr},
+        {"playoffs", "field", "season", false, nullptr},
+        {"playoffs", "user", "season", false, nullptr},
+        {"playoffs", "create", "season", false, nullptr},
         // Saves: save states and the Controller Pak first, then whatever Save Sync adds (saves_tab_entries), then the
         // whole-app ones last.
         {"general", "savestate_buttons", "saves", true, "SAVE STATES"},
@@ -80,6 +87,6 @@ namespace blitz::settings_layout {
         "welcomed", "setup_season_asked", "setup_updates_asked", "setup_ask_updates", "setup_started", "hints_seen",
         "install_notice_day", "phone_controllers", "launcher_at_start", "gyro_sensitivity", "mouse_sensitivity",
         "cloud_ask_count", "cloud_ask_never", "cloud_ask_version", "content_ask_done",
-        "ds_screens_asked",
+        "ds_screens_asked", "league_notices_seen",
     };
 }

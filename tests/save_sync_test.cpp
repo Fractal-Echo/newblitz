@@ -108,19 +108,23 @@ static Env env_for(const std::string& name, bool pack_here = true) {
 static fs::path dir_of(const Env& e, const std::string& folder) { return e.app / "saves" / folder; }
 // Where the game keeps the Advanced season files: one folder per pack, not next to Modern-on-original's pak
 // (saves/original/advanced/<pack>/), so the tests put them where adv_save.cpp does (2026-11-27).
-static fs::path season_dir(const Env& e) { return e.app / "saves" / "advanced" / "blitz2026" / "season"; }
+static fs::path season_dir(const Env& e, const std::string& pack = "blitz2026") {
+    return e.app / "saves" / "advanced" / pack / "season";
+}
 
 // An Advanced season save as the game makes it: the season file, then the pak's stub (adv_save.cpp's order). The pak
-// before is kept in pak_history/ as controller_pak.cpp does before a write.
-static Bytes save_season(const Env& e, uint32_t gen, int salt, uint8_t week = 5) {
-    fs::path d = dir_of(e, adv_folder);
-    Bytes a = adv(season_id, gen, 3, week, salt);
-    write_file(season_dir(e) / adv_name(season_id, gen), a);
+// before is kept in pak_history/ as controller_pak.cpp does before a write. `pack` "cfp": a league pak's Playoffs
+// challenge (its own pak folder and season files, beside the NFL season's).
+static Bytes save_season(const Env& e, uint32_t gen, int salt, uint8_t week = 5, const std::string& pack = "blitz2026",
+                         uint64_t id = season_id) {
+    fs::path d = dir_of(e, "original/advanced/" + pack);
+    Bytes a = adv(id, gen, 3, week, salt);
+    write_file(season_dir(e, pack) / adv_name(id, gen), a);
     bool had = false;
     Bytes pak = read_file(d / pak_name, &had);
     if (!had) pak = blitz_pak();
     else write_file(d / "pak_history" / ("blitz2000_pak1-20261127-1000" + std::to_string(gen) + "-" + std::to_string(salt) + ".mpk"), pak);
-    put_stub(pak, 0, season_id, gen, 3, week, adv_crc(a));
+    put_stub(pak, 0, id, gen, 3, week, adv_crc(a));
     write_file(d / pak_name, pak);
     return a;
 }
@@ -215,6 +219,61 @@ int main() {
         CHECK(read_file(b.app / "rules.json") == read_file(a.app / "rules.json"));
         CHECK(fs::exists(b.app / "rules.json.before-sync"));
         CHECK(!fs::exists(b.app / staging));
+    }
+
+    // 2b. Playoffs' brackets (playoffs/<league>.json): exported under app/ (manifest "app_files", which older apps skip),
+    // offered with the settings when they differ, applied at the next start beside them; counted in the fingerprint.
+    {
+        Env a = env_for("playoffs-a"), b = env_for("playoffs-b");
+        save_season(a, 5, 1);
+        const std::string cfp = R"({"version":1,"format":"cfp12","seeds":[[]],"results":[]})";
+        write_file(a.app / "playoffs" / "cfp.json", Bytes(cfp.begin(), cfp.end()));
+        write_file(a.app / "playoffs" / "nfl.json", Bytes{'{', '}'});
+        write_file(a.app / "playoffs" / "bad name.json", Bytes{'{', '}'});  // not one playoff.cpp writes: left out
+        std::string fp_before = saves_fingerprint(a);
+        ExportResult r = make_bundle(a);
+        CHECK(r.ok);
+        CHECK(std::find(r.entries.begin(), r.entries.end(), "app/playoffs/cfp.json") != r.entries.end());
+        CHECK(std::find(r.entries.begin(), r.entries.end(), "app/playoffs/nfl.json") != r.entries.end());
+        CHECK(std::find(r.entries.begin(), r.entries.end(), "app/playoffs/bad name.json") == r.entries.end());
+        CHECK(bundle_fingerprint(r.zip) == fp_before);
+        write_file(a.app / "playoffs" / "cfp.json", Bytes{'{', '"', 'x', '"', ':', '2', '}'});
+        CHECK(saves_fingerprint(a) != fp_before);  // a bracket played on: Cloud Sync sees a change
+        Plan p = import_into(b, make_bundle(a).zip);
+        CHECK(p.ok && p.settings.count("playoffs/cfp.json") == 1 && p.settings.count("playoffs/nfl.json") == 1);
+        CHECK(apply_staged_settings(b.app) == 2);
+        CHECK(read_file(b.app / "playoffs" / "cfp.json") == read_file(a.app / "playoffs" / "cfp.json"));
+        Plan again = read_bundle(b, make_bundle(a).zip);
+        CHECK(again.ok && again.settings.empty());
+    }
+
+    // 2b. A league pak's Playoffs challenges (CFP: two slots, one pak) ride beside the NFL season: both folders go and
+    // come back as pairs, each with its own season files (Playoffs only, 2026-12-09).
+    {
+        Env a = env_for("playoffs-a"), b = env_for("playoffs-b");
+        const uint64_t cfp_one = 0xC43A25329F1469E1ull, cfp_two = 0x9444F71FA097DA14ull;
+        save_season(a, 5, 1);
+        save_season(a, 0, 2, 20, "cfp", cfp_one);
+        save_season(a, 0, 3, 18, "cfp", cfp_two);
+        ExportResult r = make_bundle(a);
+        CHECK(r.ok && r.paks == 2 && r.seasons == 3);
+        Plan p = import_into(b, r.zip);
+        CHECK(p.ok && p.folders.size() == 2);
+        FolderPlan* cfp = folder_in(p, "original/advanced/cfp");
+        CHECK(cfp && cfp->verdict == Verdict::New && cfp->label == "Advanced (cfp)");
+        CHECK(pair_ok(dir_of(b, "original/advanced/cfp")) && pair_ok(dir_of(b, adv_folder)));
+        CHECK(read_file(season_dir(b, "cfp") / adv_name(cfp_one, 0)) == read_file(season_dir(a, "cfp") / adv_name(cfp_one, 0)));
+        CHECK(read_file(season_dir(b, "cfp") / adv_name(cfp_two, 0)) == read_file(season_dir(a, "cfp") / adv_name(cfp_two, 0)));
+        CHECK(read_file(season_dir(b) / adv_name(season_id, 5)) == read_file(season_dir(a) / adv_name(season_id, 5)));
+        // The app names a league pak's bracket seasons by its league (1.1.0): "Playoffs (CFP 2026)"; other packs keep theirs.
+        set_advanced_label([](const std::string& id) { return id == "cfp" ? std::string("Playoffs (CFP 2026)") : std::string(); });
+        Env c = env_for("playoffs-c");
+        Plan q = import_into(c, r.zip);
+        FolderPlan* named = folder_in(q, "original/advanced/cfp");
+        CHECK(named && named->label == "Playoffs (CFP 2026)");
+        Summary sm = summarize(r.zip);
+        CHECK(sm.ok && std::any_of(sm.folders.begin(), sm.folders.end(), [](const std::string& f) { return f.rfind("Playoffs (CFP 2026): ", 0) == 0; }));
+        set_advanced_label(nullptr);
     }
 
     // 3. Same generation, same CRC: nothing to do, even with the pak's own bytes the same.

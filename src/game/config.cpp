@@ -750,6 +750,7 @@ namespace blitz {
     bool other_engine_available();          // experience.cpp
     const char* other_engine_title();
     void create_party_tab();          // tournament.cpp
+    void create_playoff_tab();        // playoff.cpp
     void create_addons_tab();  // addons.cpp
     void create_export_tab();  // export_rom.cpp
 
@@ -900,6 +901,7 @@ void blitz::init_config() {
         "Brings back the hints you've already seen.",
         false);
     general.add_string_option("hints_seen", "Hints Seen", "The hints already shown.", "", true);
+    general.add_string_option("league_notices_seen", "League Notes Seen", "The league paks whose main menu note was shown.", "", true);
     // The game held under Settings (settings_hold.cpp). Off on a potato with little memory unless turned on: its live
     // redraw needs an 8 MB copy of the moment (never made there; the hold alone costs nothing).
     general.add_bool_option(
@@ -1473,6 +1475,7 @@ void blitz::init_config() {
     blitz::original_settings_visibility();  // adv_mode.cpp: Original 1999 hides the 2026-only settings
 #endif
     blitz::create_party_tab();
+    blitz::create_playoff_tab();
     blitz::create_addons_tab();
     if (blitz::export_available) blitz::create_export_tab();
     // Folded away (the team's settings pass): Sound into General's Volume, and Export, whose options the Export screen has too.

@@ -126,6 +126,9 @@ namespace blitz {
     // ESPN headshots in Pick Your Crew: a private build's bundled season, or the pak with "headshots": true whose server
     // hasn't switched them off. Without either, no request leaves the app (the crew cards show Blitz portraits).
     bool headshots_allowed();
+    // The same for the league pak that's playing: its own pak.json "headshots": true (it carries the ids; the photos load from
+    // ESPN, never from the pak), and the same server switch. content_pack_tp.cpp's active_pack_dir names the pak.
+    bool league_headshots_allowed();
     // Settings → Teams → Roster Updates is on, and (for a pak) the server hasn't switched live rosters off.
     bool live_rosters_on();
     void set_live_rosters(bool on);  // Blitz Builder's "Keep rosters up to date?"

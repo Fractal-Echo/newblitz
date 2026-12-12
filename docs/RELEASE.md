@@ -63,8 +63,11 @@ release goes on. The runtime is the `runtime-x86_64` asset of https://github.com
 1 MB); it isn't downloaded by any script here.
 
 Every archive also holds `recomplauncher.json` beside the app: the manifest RecompLauncher reads (platform/recomplauncher;
-its spec is recomplauncher.com/sdk). It asks the player for their USA v1.1 cartridge (game code NBIE), starts the app
-with `--import-rom <that file>`, and names the app folder on each system for save backups and logs. The archive names
+its spec is recomplauncher.com/sdk). It asks the player for their USA v1.1 cartridge (game code NBIE), runs the app's
+headless setup step on it (`prepare`: `--prepare <file>` stores the ROM as `--import-rom` does, with no window, no audio and no
+blitz.log; it prints `progress` lines, and `wrong-input game <reason>` with exit 1 for a refused file), starts the app
+with `--import-rom <that file>` (kept: it also brings the ROM back after a Reset Data), and names the app folder on each
+system for save backups and logs. The archive names
 carry the system and processor because that's how RecompLauncher picks a download. Publish the 0.9.x builds as GitHub
 pre-releases: the launcher offers the latest full release by default.
 
@@ -90,6 +93,11 @@ read -rs "BLITZ_ANDROID_KEYSTORE_PASS?Keystore password: " && echo && export BLI
 
 Keep the `-r`: without it zsh's `read` eats backslashes, and a password with a `\` then fails ("keystore password was
 incorrect").
+
+**Tester editions.** After the scan, `make release` also builds the same commit with `TESTER=1` for Mac, Windows and
+Android and packages them into `build/release/<version>-tester1/` (tools/release/make_tester.sh; scanned, Android signed
+with the same release key). They are for the Discord's #testers channel (docs/TESTERS.md), never attached to the GitHub
+release. `RELEASE_NO_TESTER=1` skips them; they rebuild the Mac, Windows and Android build folders, so they run last.
 
 **Publishing.** Nothing is uploaded by the script; its last lines print the command, with every download,
 `PPSA99961.zip` and `SHA256SUMS`:

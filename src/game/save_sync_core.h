@@ -39,6 +39,11 @@ namespace blitz::savesync {
         std::time_t now = 0;             // 0: the clock
     };
 
+    // The app's own name for an Advanced folder's pack, used in place of "Advanced (<id>)" when it gives one: a league
+    // pak whose season is its bracket is "Playoffs (CFP 2026)" (its league name). Set once by the app; unset or "" keeps
+    // "Advanced (<id>)".
+    void set_advanced_label(std::function<std::string(const std::string& pack)> f);
+
     // A season file's identity, as its stub in a pak names it.
     using SeasonRef = std::tuple<uint64_t, uint32_t, uint32_t>;  // id, gen, crc
 

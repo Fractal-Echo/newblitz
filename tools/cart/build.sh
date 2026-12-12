@@ -36,6 +36,9 @@ for name, base, end in (("lean", 0x800E4700, 0x800EE700), ("pak", 0x80400000, 0x
     body = ",\n    ".join(", ".join(f"0x{w:08X}" for w in words[i:i + 8]) for i in range(0, len(words), 8))
     out += f"constexpr uint32_t cart_season_{name}[] = {{\n    {body}\n}};\n"
     out += f"constexpr uint32_t cart_season_{name}_vram = 0x{base:08X};\n"
+    # the stubs a playoff cart's boot patches jump to (the export writes them into the league block)
+    out += f"constexpr uint32_t cart_season_{name}_vs_round = 0x{sym['cs_vs_round']:08X}, "
+    out += f"cart_season_{name}_header_round = 0x{sym['cs_header_round']:08X};\n"
     print(f"-> src/game/cart_season.inc: {name} {len(data)} bytes at 0x{base:08X}")
 open("src/game/cart_season.inc", "w").write(out)
 PY

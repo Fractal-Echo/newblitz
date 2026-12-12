@@ -14,6 +14,7 @@
 #include "../main/platform_compat.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -37,6 +38,7 @@
 #include "team_store.h"
 #include "league_sets.h"
 #include "league_rules.h"
+#include "playoff_bracket.h"
 #include "uv_overrides.h"
 #include "blitz_soft_reset.h"
 namespace blitz {
@@ -59,10 +61,14 @@ namespace blitz {
     void league_menu_notice(const std::string& title, const std::string& modes);  // season_settings.cpp
     void league_notice(const std::string& header, const std::string& msg);       // season_settings.cpp: our modal
     void adv_on_ovl_b(uint8_t* rdram, const std::vector<std::string>& franchise_of_slot);  // adv_season.cpp
+    void adv_playoffs_menu_words(uint8_t* rdram);  // adv_engine.cpp
+    bool playoffs_only_mode();                     // adv_mode.cpp
     bool fs_register_file(const std::string& name, std::vector<uint8_t> data);  // art_dropin.cpp: added game files
     int32_t fs_file_index(const std::string& name);
     uint32_t fs_ram_count(uint8_t* rdram);
     void s32_on_ovl_b(uint8_t* rdram, const std::vector<std::string>& franchise_of_slot);  // season32.cpp
+    int team_of_slot(int slot);                 // below: the store's team in a game slot
+    void uniform_coming_sets(uint8_t* rdram, std::string coming[2]);  // uniform_picker.cpp: the sets the kickoff will pick
 }
 
 namespace {
@@ -128,12 +134,16 @@ namespace {
         std::optional<std::string> uniform_home, uniform_away;  // "PIT", "PIT.home", "PIT.away"
         std::vector<std::string> clashes_with;
         std::optional<std::string> vs_helmet_right;  // files/added/<name>.wms: its own right-side VS helmet
+        // "set_vs_helmets": a set's own VS helmet pair (files/added, left and right), by set id ("home", "away", an
+        // alternate's); a set without one shows the team's (the team's left image and vs_helmet_right).
+        std::map<std::string, std::pair<std::string, std::string>> set_vs;
         std::map<uint32_t, std::string> uniform_files;  // part*2 + side (0 home, 1 away) -> files/added/<name>.wms
         std::vector<blitz::LeagueUniformSet> uniform_sets;  // its alternates, after home and away in the Uniform Picker
         std::map<std::string, UvRef> uv;  // set ("home", "away", an alternate's id) -> its override
         std::map<std::string, std::array<std::string, 10>> cart;  // set -> per part: the file an exported cart wears instead ("" none)
         std::array<std::optional<int>, 5> ratings;
         std::vector<PlayerEdit> players;
+        std::vector<PlayerEdit> bench;  // Pick Your Crew's extra players, each at the starter's slot he backs up
         // "uniform_sets": the team's sets for the Uniform Picker and the clash check. "home" and "away" (the
         // uniform_files) carry a name, dark flag and clashes; every other set is an alternate with its own parts.
         struct Set {
@@ -160,6 +170,7 @@ namespace {
         std::map<std::string, CurrentTeam> current;
         std::string current_label;  // "Nov 28": the date (or text) the button shows
         std::optional<blitz::LeagueRules> rules;      // "rules": the league's own (league_rules.h), app only
+        std::optional<blitz::LeaguePlayoff> playoff;  // "playoff": the pak's own bracket (league_rules.h)
     };
     struct Pack {
         std::string id, title, version;
@@ -303,18 +314,25 @@ namespace {
         return out;
     }
 
-    std::vector<PlayerEdit> parse_players(const json& t, const std::string& where) {
+    // "players", or a league team's "bench" (Pick Your Crew's extra players, 1.0.12): the same player object, its "slot"
+    // the starter's (0-14) he backs up, which several may share; a bench player has a name and a number, no "expect".
+    std::vector<PlayerEdit> parse_players(const json& t, const std::string& where, const char* key = "players") {
         std::vector<PlayerEdit> out;
-        if (t.contains("players")) {
-            if (!t["players"].is_array()) {
-                fail(where + ": \"players\" must be a list");
+        const bool bench = std::string(key) == "bench";
+        if (t.contains(key)) {
+            if (!t[key].is_array()) {
+                fail(where + ": \"" + key + "\" must be a list");
             }
-            for (const json& p : t["players"]) {
-                only_keys(p, {"slot", "expect", "last", "number", "size", "skin", "heavy", "announcer_call"}, where + " player");
+            for (const json& p : t[key]) {
+                if (bench) only_keys(p, {"slot", "last", "number", "size", "skin", "heavy", "announcer_call"}, where + " bench player");
+                else only_keys(p, {"slot", "expect", "last", "number", "size", "skin", "heavy", "announcer_call"}, where + " player");
                 PlayerEdit pe{};
-                pe.slot = integer(p, "slot", 0, players_per_team - 1, where + " player");
-                std::string pw = where + " slot " + std::to_string(pe.slot);
-                if (std::any_of(out.begin(), out.end(), [&](const PlayerEdit& o) { return o.slot == pe.slot; })) {
+                pe.slot = integer(p, "slot", 0, bench ? 14 : players_per_team - 1, where + (bench ? " bench player" : " player"));
+                std::string pw = where + (bench ? " bench, slot " : " slot ") + std::to_string(pe.slot);
+                if (bench && (!p.contains("last") || !p.contains("number"))) {
+                    fail(pw + ": a bench player needs \"last\" and \"number\"");
+                }
+                if (!bench && std::any_of(out.begin(), out.end(), [&](const PlayerEdit& o) { return o.slot == pe.slot; })) {
                     fail(pw + " appears twice");
                 }
                 if (p.contains("expect")) {
@@ -470,7 +488,7 @@ namespace {
     blitz::LeagueRules parse_league_rules(const json& r) {
         blitz::LeagueRules out;
         const std::string where = "league rules";
-        only_keys(r, {"name", "downs", "first_down", "two_point_from", "touchback", "single", "single_spot", "interception_touchback", "pat_miss"}, where);
+        only_keys(r, {"name", "downs", "first_down", "two_point_from", "touchback", "single", "single_spot", "interception_touchback", "pat_miss", "overtime"}, where);
         if (r.contains("name")) out.name = text(r, "name", 20, false, where);
         auto one_of = [&](const char* key, std::initializer_list<int> ok) {
             int v = integer(r, key, -1000, 1000, where);
@@ -498,13 +516,20 @@ namespace {
             if (!r["pat_miss"].is_boolean()) fail(where + ": \"pat_miss\" must be true or false");
             out.pat_miss = r["pat_miss"].get<bool>();
         }
+        if (r.contains("overtime")) {  // Realism → Overtime's values (house_rules.cpp): 3 Blitz's, 1 one then a tie, 0 college
+            std::string v = r["overtime"].is_string() ? r["overtime"].get<std::string>() : "";
+            if (v == "blitz") out.overtime = 3;
+            else if (v == "one") out.overtime = 1;
+            else if (v == "college") out.overtime = 0;
+            else fail(where + ": \"overtime\" is \"blitz\", \"one\" or \"college\" (got " + r["overtime"].dump() + ")");
+        }
         out.fingerprint = r.dump();
         return out;
     }
 
     League parse_league(const json& l, const json& teams) {
         League out;
-        only_keys(l, {"name", "modes", "ladder", "ladder_done", "rules"}, "league");
+        only_keys(l, {"name", "modes", "ladder", "ladder_done", "rules", "playoff"}, "league");
         if (l.contains("rules")) out.rules = parse_league_rules(l["rules"]);
         out.name = text(l, "name", 15, false, "league");
         if (l.contains("modes")) {
@@ -520,7 +545,7 @@ namespace {
             fail("a league pak's \"teams\" must list 2-31 teams");
         }
         for (const json& t : teams) {
-            only_keys(t, {"id", "base", "city", "nickname", "select", "abbr", "announcer", "cpu_skill", "uniform", "uniform_files", "uniform_sets", "clashes_with", "vs_helmet_right", "uv_override", "cart_files", "ratings", "players"}, "league team");
+            only_keys(t, {"id", "base", "city", "nickname", "select", "abbr", "announcer", "cpu_skill", "uniform", "uniform_files", "uniform_sets", "clashes_with", "vs_helmet_right", "set_vs_helmets", "uv_override", "cart_files", "ratings", "players", "bench"}, "league team");
             LeagueTeam lt;
             lt.id = text(t, "id", 4, false, "league team");
             std::string where = "team " + lt.id;
@@ -645,6 +670,29 @@ namespace {
                 }
                 lt.vs_helmet_right = f;
             }
+            if (t.contains("set_vs_helmets")) {
+                // {"away": {"left": "utah_v1l.wms", "right": "utah_v1r.wms"}, "all_black": {...}}: the VS screen follows the
+                // set the side wears (after the Uniform Picker and the clash check), as both images, not one mirrored.
+                const json& m = t["set_vs_helmets"];
+                if (!m.is_object()) fail(where + ": \"set_vs_helmets\" must be an object of set id -> {\"left\", \"right\"}");
+                for (auto& [set, pair] : m.items()) {
+                    std::string sw = where + " set_vs_helmets " + set;
+                    if (set != "home" && set != "away" &&
+                        std::none_of(lt.sets.begin(), lt.sets.end(), [&](const LeagueTeam::Set& x) { return x.id == set; })) {
+                        fail(sw + ": the team has no set \"" + set + "\"");
+                    }
+                    only_keys(pair, {"left", "right"}, sw);
+                    auto file = [&](const char* key) {
+                        std::string f = pair.contains(key) && pair[key].is_string() ? pair[key].get<std::string>() : "";
+                        for (char& c : f) c = (char)std::tolower((unsigned char)c);
+                        if (f.size() < 5 || f.size() > 14 || f.substr(f.size() - 4) != ".wms") {
+                            fail(sw + ": \"" + key + "\" names a .wms in files/added, at most 14 characters");
+                        }
+                        return f;
+                    };
+                    lt.set_vs[set] = {file("left"), file("right")};
+                }
+            }
             if (t.contains("uniform")) {
                 only_keys(t["uniform"], {"home", "away"}, where + " uniform");
                 for (const char* side : {"home", "away"}) {
@@ -665,6 +713,8 @@ namespace {
                 }
             }
             lt.players = parse_players(t, where);
+            lt.bench = parse_players(t, where, "bench");
+            if (lt.bench.size() > 30) fail(where + ": at most 30 bench players");
             if (std::none_of(lt.players.begin(), lt.players.end(), [](const PlayerEdit& pe) { return pe.slot == 3 && pe.last; })) {
                 fail(where + ": name at least the quarterback (slot 3), who stands at team select");
             }
@@ -703,6 +753,46 @@ namespace {
         if (l.contains("ladder_done")) {
             if (!l["ladder_done"].is_array() || l["ladder_done"].size() != 4) fail("league: \"ladder_done\" must list 4 teams");
             for (const json& v : l["ladder_done"]) out.ladder_done.push_back(team_id(v, "league ladder_done"));
+        }
+        // "playoff": {"format": "cfp12" | "nfl14" | "nfl12" | "single<N>" | "single<N>r", "seeds": [team ids, 1 seed first],
+        // "rounds"?: [a name per round, first round first, up to 15 characters], "title"?: up to 15 characters}.
+        // The field for Playoffs (playoff.cpp) and for an exported cart's Playoffs-only season (src/cart/season.c).
+        // Lenient (docs/PLAYOFF_MODE.md "The playoff object"): a playoff this app can't use (a format it doesn't know, a
+        // field that doesn't fit it, a bad entry) leaves the pak playable for Arcade and Tournament; only Playoffs is off,
+        // with the reason (league_playoff_problem). Keys it doesn't know are skipped, for paks made for later apps.
+        if (l.contains("playoff")) {
+            blitz::LeaguePlayoff lp;
+            try {
+                const json& po = l["playoff"];
+                if (!po.is_object()) fail("\"playoff\" must be an object");
+                lp.format = po.contains("format") && po["format"].is_string() ? po["format"].get<std::string>() : "";
+                if (lp.format.empty() || lp.format.size() > 24) fail("\"format\" is cfp12, nfl14, nfl12, single<N> or single<N>r");
+                if (!po.contains("seeds") || !po["seeds"].is_array() || po["seeds"].size() < 2 || po["seeds"].size() > out.teams.size()) {
+                    fail("\"seeds\" must list 2 or more of the league's teams, the 1 seed first");
+                }
+                for (const json& v : po["seeds"]) {
+                    std::string id = team_id(v, "league playoff seeds");
+                    if (std::find(lp.seeds.begin(), lp.seeds.end(), id) != lp.seeds.end()) fail(id + " is seeded twice");
+                    lp.seeds.push_back(id);
+                }
+                if (po.contains("rounds")) {
+                    if (!po["rounds"].is_array() || po["rounds"].empty() || po["rounds"].size() > 8) fail("\"rounds\" lists 1-8 names");
+                    for (const json& r : po["rounds"]) {
+                        if (!r.is_string() || r.get<std::string>().empty() || r.get<std::string>().size() > 15) fail("a round's name is 1-15 characters");
+                        lp.rounds.push_back(r.get<std::string>());
+                    }
+                }
+                if (po.contains("title")) lp.title = text(po, "title", 15, false, "league playoff");
+                auto f = playoff::format(lp.format);
+                if (!f) fail("its format \"" + lp.format + "\" needs a newer New Blitz");
+                if ((size_t)(f->groups * f->per_group) != lp.seeds.size())
+                    fail(f->title + " needs " + std::to_string(f->groups * f->per_group) + " seeds, not " + std::to_string(lp.seeds.size()));
+            }
+            catch (const PackError& e) {
+                lp.problem = e.msg;
+                fprintf(stderr, "[pack] league playoff not used: %s\n", e.msg.c_str());
+            }
+            out.playoff = std::move(lp);
         }
         return out;
     }
@@ -1398,6 +1488,78 @@ namespace blitz {
         return &*active->league->rules;
     }
 
+    const LeaguePlayoff* league_playoff() {
+        if (!league_active() || !active->league->playoff || !active->league->playoff->problem.empty()) return nullptr;
+        return &*active->league->playoff;
+    }
+
+    std::string league_playoff_problem() {
+        if (!league_active() || !active->league->playoff) return "";
+        return active->league->playoff->problem;
+    }
+
+    // The active league pak's team ids in store order (a team's index is its slot), or empty. Playoffs (playoff.cpp)
+    // finds its teams by these: a pak's scoreboard codes may repeat.
+    std::vector<std::string> league_team_ids() {
+        std::vector<std::string> ids;
+        if (!league_active()) return ids;
+        for (const LeagueTeam& t : active->league->teams) ids.push_back(t.id);
+        return ids;
+    }
+
+    std::vector<LeagueTeamBrief> league_team_briefs() {
+        std::vector<LeagueTeamBrief> out;
+        if (!league_active()) return out;
+        for (const LeagueTeam& t : active->league->teams) out.push_back({t.id, t.base, t.city, t.nickname, t.abbr});
+        return out;
+    }
+
+    // The active league's team with this pak id: its index in the store (the pak's order), or -1. Export ROM's playoff
+    // field (export_rom.cpp install_cart_season).
+    int league_team_index(const std::string& id) {
+        if (!league_active()) return -1;
+        const auto& teams = active->league->teams;
+        for (size_t k = 0; k < teams.size(); k++)
+            if (teams[k].id == id) return (int)k;
+        return -1;
+    }
+
+    // Pick Your Crew (crew.cpp): the team's opening players, its bench, then its current lineup's (a field a current
+    // player leaves out is the opening one's at that slot).
+    std::vector<LeagueCrewPlayer> league_crew_players(const std::string& id) {
+        std::vector<LeagueCrewPlayer> out;
+        int k = league_team_index(id);
+        if (k < 0) return out;
+        const LeagueTeam& lt = active->league->teams[(size_t)k];
+        auto add = [&](const PlayerEdit& pe, const PlayerEdit* under, bool current) {
+            LeagueCrewPlayer p;
+            p.slot = pe.slot;
+            p.current = current;
+            p.last = pe.last ? *pe.last : under && under->last ? *under->last : "";
+            p.number = pe.number ? *pe.number : under && under->number ? *under->number : -1;
+            p.skin = pe.skin ? *pe.skin : under && under->skin ? *under->skin : -1;
+            p.heavy = pe.heavy ? *pe.heavy : under && under->heavy ? *under->heavy : 0;
+            out.push_back(p);
+        };
+        for (const PlayerEdit& pe : lt.players) add(pe, nullptr, false);
+        for (const PlayerEdit& pe : lt.bench) {
+            add(pe, nullptr, false);
+            out.back().bench = true;
+        }
+        auto it = active->league->current.find(id);
+        if (it != active->league->current.end()) {
+            for (const PlayerEdit& pe : it->second.players) {
+                const PlayerEdit* under = nullptr;
+                for (const PlayerEdit& o : lt.players) if (o.slot == pe.slot) under = &o;
+                add(pe, under, true);
+            }
+        }
+        return out;
+    }
+
+    // The active league's team count (0 without one).
+    int league_team_count() { return league_active() ? (int)active->league->teams.size() : 0; }
+
     // A league team's uniform sets (team: its index in the store, which is the pak's order), numbered as the Uniform
     // Picker counts them: 0 home, 1 away, 2 + k its k-th alternate ("uniform_sets" entries other than home and away).
     namespace {
@@ -1507,15 +1669,19 @@ namespace {
     bool mode_off(int mode) {
         if (!blitz::league_active()) return false;
         const League& lg = *active->league;
-        return mode == 2 || (mode == 1 && !lg.tournament) || (mode == 3 && !lg.play_editor);
+        // Season is the pak's Playoffs when its bracket can be a season (adv_mode.cpp, adv_engine.cpp), else off.
+        return (mode == 2 && !blitz::playoffs_only_mode()) || (mode == 1 && !lg.tournament) || (mode == 3 && !lg.play_editor);
     }
+    // The app's main menu only (Export ROM asks mode_off: a playoff cart still needs the pak's Tournament): with a
+    // league pak's Playoffs, TOURNAMENT is grey and skipped too, so the choice reads Arcade or Playoffs (team, 1.1.0).
+    bool menu_off(int mode) { return mode_off(mode) || (mode == 1 && blitz::league_active() && blitz::playoffs_only_mode()); }
 
     // Darker than the game's unselected grey (0xFF666666), at the entries' handles (sp+0x30 + 4*mode).
     void grey_off_modes(uint8_t* rdram, recomp_context* ctx) {
         recomp_context saved = *ctx;
         int32_t sp = (int32_t)ctx->r29;
         for (int k = 0; k < 4; k++) {
-            if (!mode_off(k)) continue;
+            if (!menu_off(k)) continue;
             ctx->r4 = (gpr)(int32_t)MEM_W(0x30 + 4 * k, (gpr)sp);
             ctx->r5 = (gpr)(int32_t)0xFF2A2A2A;
             func_8027A808(rdram, ctx);
@@ -1524,7 +1690,21 @@ namespace {
     }
 }
 
+namespace {
+    // The main menu's PLAYOFFS entry with no bracket season in play (playoff.cpp): onto Season and into it, the way a
+    // player would (a DOWN, which the game steps; the step lands on Season; then A once the menu has redrawn). Writing the
+    // mode alone isn't enough: the game's highlight and help follow the step, and confirming without them hangs the menu.
+    std::atomic<int> go_season{0};  // 1 DOWN sent, 2 on Season (A next)
+}
+
 namespace blitz {
+    void inject_press(int port, uint16_t buttons, int ms);  // dev_input.cpp
+    void league_menu_go_season() {
+        if (!league_active() || mode_off(2)) return;
+        go_season = 1;
+        inject_press(0, 0x0400, 120);  // D-pad down
+    }
+
     // Export ROM (export_rom.cpp): whether a league pak plays this main-menu mode (0 Arcade .. 3 Play Editor).
     bool league_plays_mode(int mode) { return league_active() && !mode_off(mode); }
 }
@@ -1537,33 +1717,82 @@ extern "C" void blitz_league_menu(uint8_t* rdram, recomp_context* ctx, int32_t w
     int32_t mode = MEM_W(0, guest(menu_mode));
     switch (where) {
         case 0: {
-            if (mode_off(mode)) MEM_W(0, guest(menu_mode)) = 0;
+            if (menu_off(mode)) MEM_W(0, guest(menu_mode)) = 0;
             grey_off_modes(rdram, ctx);
-            static std::string told;  // once per league pack (a restart in place can bring another)
-            if (told != active->id) {
+            // Once per league pack (a restart in place can bring another). None for a pak with Playoffs: its menu
+            // speaks for itself (Arcade or PLAYOFFS, TOURNAMENT grey; the team, 1.1.0).
+            static std::string told;
+            if (told != active->id && !blitz::playoffs_only_mode()) {
                 told = active->id;
                 const League& lg = *active->league;
-                std::string modes = lg.tournament && lg.play_editor ? "Arcade, Tournament and Play Editor"
-                                  : lg.tournament ? "Arcade and Tournament" : lg.play_editor ? "Arcade and Play Editor" : "Arcade";
+                std::vector<std::string> on{"Arcade"};
+                if (lg.tournament) on.push_back("Tournament");
+                if (lg.play_editor) on.push_back("Play Editor");
+                std::string modes;
+                for (size_t i = 0; i < on.size(); i++) modes += (i == 0 ? "" : i + 1 == on.size() ? " and " : ", ") + on[i];
                 blitz::league_menu_notice(active->title, modes);  // our modal, with a way back to NFL 2026 (season_settings.cpp)
             }
             break;
         }
         case 1: {
             int32_t dir = MEM_W(0, guest(menu_direction)) == 1 ? -1 : 1;
-            for (int i = 0; i < 4 && mode_off(mode); i++) mode = (mode + dir + 4) % 4;
+            for (int i = 0; i < 4 && menu_off(mode); i++) mode = (mode + dir + 4) % 4;
+            if (go_season.load() == 1) {
+                mode = 2;
+                go_season = 2;
+            }
             MEM_W(0, guest(menu_mode)) = mode;
             break;
         }
         case 2:
             grey_off_modes(rdram, ctx);
+            if (go_season.load() == 2 && mode == 2) {
+                go_season = 0;
+                blitz::inject_press(0, 0x8000, 120);  // A on Season
+            }
             break;
         case 3:
-            if (mode_off(mode)) {
+            if (menu_off(mode)) {
                 MEM_W(0, guest(menu_mode)) = 0;
                 ctx->r16 = 0;
             }
             break;
+    }
+}
+
+namespace {
+    // VS screen, before it draws (blitz_league_bank): each side's helmet for the set it will wear (pack.json
+    // "set_vs_helmets"), else the team's own pair. Only a team with set helmets is touched; the left side sets the slot's
+    // left image and the right side its right-facing one, so a team playing itself keeps each side's set. The next menu
+    // load puts the store's pair back (only the VS screen reads them).
+    void league_vs_helmets(uint8_t* rdram) {
+        if (!blitz::league_active()) return;
+        std::string coming[2];
+        bool asked = false;
+        for (int side = 0; side < 2; side++) {
+            int32_t slot = MEM_W(0, guest(0x802EA434 + 4 * (uint32_t)side));
+            int k = slot >= 0 ? blitz::team_of_slot(slot) : -1;
+            if (k < 0 || (size_t)k >= active->league->teams.size()) continue;
+            const LeagueTeam& t = active->league->teams[(size_t)k];
+            const blitz::teamdata::Team* rec = blitz::teamdata::store().at((size_t)k);
+            if (t.set_vs.empty() || !rec) continue;
+            if (!asked) {
+                blitz::uniform_coming_sets(rdram, coming);
+                asked = true;
+            }
+            uint16_t id = side == 0 ? rec->vs_left : rec->vs_right;
+            std::string shown = "the team's";
+            if (auto it = t.set_vs.find(coming[side]); it != t.set_vs.end()) {
+                int32_t idx = blitz::fs_file_index(side == 0 ? it->second.first : it->second.second);
+                if (idx >= 0 && (uint32_t)idx < blitz::fs_ram_count(rdram)) {
+                    id = (uint16_t)(idx + 1);
+                    shown = side == 0 ? it->second.first : it->second.second;
+                }
+            }
+            blitz::teamdata::live::set_vs_helmet(rdram, slot, side, id);
+            fprintf(stderr, "[uniform] VS %s: %s wears %s, helmet %s\n", side == 0 ? "left" : "right", t.id.c_str(),
+                    coming[side].empty() ? "?" : coming[side].c_str(), shown.c_str());
+        }
     }
 }
 
@@ -1588,6 +1817,7 @@ extern "C" void blitz_league_bank(uint8_t* rdram) {
         }
         wr_text(rdram, buf, bank, 8);
     }
+    league_vs_helmets(rdram);
 }
 
 namespace {
@@ -1868,6 +2098,7 @@ extern "C" void blitz_e32_team_select(uint8_t* rdram) {
 }
 
 extern "C" void blitz_on_dma_done(uint8_t* rdram, uint32_t rom_end, int32_t ram_end) {
+    blitz::adv_playoffs_menu_words(rdram);  // Season as PLAYOFFS on the main menu (a league pak's bracket)
     if (rom_end == 0xDE350u) {  // ovl_a (a game): every slot's in-game tables
         blitz_e32_on_ovl_a(rdram);
         return;

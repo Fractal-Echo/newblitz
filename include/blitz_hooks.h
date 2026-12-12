@@ -72,7 +72,16 @@ void blitz_house_rules(uint8_t* rdram);
 int32_t blitz_play_clock_seconds(uint8_t* rdram, int32_t game_seconds);  // Settings → Rules → Play Clock
 void blitz_rules_play_ended(uint8_t* rdram);                // Rules → Realism: the play-outcome join
 int blitz_pat_missed(uint8_t* rdram);                       // Rules → Realism: Extra Points Can Miss
-int blitz_rules_end_tied_game(uint8_t* rdram, int32_t quarter);  // Rules → Realism: Overtime
+int blitz_rules_end_tied_game(uint8_t* rdram, int32_t quarter);  // Rules → Realism: Overtime (1 tie now, -1 play on)
+void blitz_ot_game_init(uint8_t* rdram);                     // Overtime (house_rules.cpp, college_ot.h)
+#ifdef __RECOMP_H__
+int blitz_ot_period_start(uint8_t* rdram, recomp_context* ctx);
+void blitz_ot_clock(uint8_t* rdram, recomp_context* ctx);
+int blitz_ot_free_try(uint8_t* rdram, recomp_context* ctx);
+#endif
+void blitz_ot_quarter_step(uint8_t* rdram);
+void blitz_ot_try_page(uint8_t* rdram);
+int32_t blitz_ot_kick_text(uint8_t* rdram, int32_t text, int line);
 int32_t blitz_rules_last_down(uint8_t* rdram);              // Rules → Realism → Downs (league rules): 4, or 3
 int32_t blitz_down_seen(uint8_t* rdram, int32_t down);     // the down the 4th-down tests see (3rd reads as 4th with 3 downs)
 
@@ -97,10 +106,11 @@ int blitz_opp_panel_off(int32_t slot);
 int blitz_opp_hold(uint8_t* rdram);
 void blitz_opp_restore(uint8_t* rdram);
 // 32 teams on the original game (src/game/engine32.cpp; hooks only in tools/engine32_toml.py's build).
-int32_t blitz_v32_moved(uint8_t* rdram, int32_t side, int32_t s6);
+int32_t blitz_v32_moved(uint8_t* rdram, int32_t side, int32_t s6, int32_t code);
 int32_t blitz_v32_row(uint8_t* rdram, int32_t slot, int32_t dir);
 int32_t blitz_e32_clash(uint8_t* rdram);
 int32_t blitz_e32_list_name(int32_t team);  // the season schedule's line for a team
+int32_t blitz_e32_skip_licensed_screen(void);  // the attract's Players Inc screen is the NFL's: 1 skips it (a league pak)
 int32_t blitz_e32_screen_image(int32_t id);  // the Players Inc screen's image, or the credits page's
 // Pick Your Crew (src/game/crew.cpp): team select waits while the panel is up (Modern; 0 in Classic).
 int blitz_crew_wait(uint8_t* rdram);
@@ -137,6 +147,12 @@ void blitz_uniform_picker(uint8_t* rdram, recomp_context* ctx);  // uniform_pick
 void blitz_uniform_kickoff(recomp_context* ctx);
 // Season's pre-game screen (src/game/season_pregame.cpp; engine32 only): 1 = PLAY waits for it (the handler returns).
 int blitz_season_pregame(uint8_t* rdram, recomp_context* ctx);
+// Co-op Season (src/game/season_coop.cpp; the setting): the game's Controller Select before a Season game, its icons
+// kept off the CPU's side, its result put back after the match setup, and START to join in during the game.
+void blitz_season_coop(uint8_t* rdram, recomp_context* ctx);
+void blitz_season_cs(uint8_t* rdram, recomp_context* ctx);
+void blitz_season_cs_move(uint8_t* rdram, recomp_context* ctx);
+void blitz_season_join(uint8_t* rdram, recomp_context* ctx);
 #endif
 
 // Season standings / seeding by host code (src/game/season_tiebreak.cpp): 1 = done, skip the game's.
@@ -153,6 +169,16 @@ void blitz_adv_standings(uint8_t* rdram, int32_t out, int32_t div);
 int32_t blitz_adv_week_name(int32_t week);
 int32_t blitz_adv_div_names(void);
 int32_t blitz_adv_nfc_header_y(void);
+// Playoffs only (a league pak's bracket as the season; adv_engine.cpp): the screens' counts and words.
+int32_t blitz_adv_div_count(void);
+int32_t blitz_adv_div_rows(void);
+int32_t blitz_adv_first_week(void);
+int32_t blitz_adv_regular_weeks(void);
+int32_t blitz_adv_named_weeks(void);
+int32_t blitz_adv_last_team(void);
+int32_t blitz_adv_banner(uint8_t* rdram, int32_t fmt, int32_t week);
+void blitz_adv_week_start(uint8_t* rdram);
+int32_t blitz_adv_header_y(int32_t y_bits);
 void blitz_adv_slots_read(uint8_t* rdram, int32_t status, int32_t mode, int32_t slots);
 void blitz_adv_before_load(uint8_t* rdram, int32_t index, int32_t slot);
 void blitz_adv_before_write(uint8_t* rdram, int32_t index, int32_t slots);
@@ -182,12 +208,17 @@ void blitz_s32_cpu_skill(uint8_t* rdram, recomp_context* ctx);
 void blitz_adv_week_driver(uint8_t* rdram, recomp_context* ctx);
 void blitz_adv_div_menu_pos(recomp_context* ctx);
 void blitz_adv_schedule_column(recomp_context* ctx);
+void blitz_adv_header(uint8_t* rdram, recomp_context* ctx);     // Playoffs only (adv_engine.cpp): season menu header
+void blitz_adv_slot_line(uint8_t* rdram, recomp_context* ctx);  // ... a save slot's line
+int32_t blitz_adv_text(uint8_t* rdram, int32_t text);            // ... the season menu's words (LOAD PLAYOFF ...)
 // Settings → Rules → Smarter Play Calling (src/game/cpu_smart.cpp).
 void blitz_cpu_offense_call(uint8_t* rdram, recomp_context* ctx);
 void blitz_cpu_fourth_down_fake(uint8_t* rdram, recomp_context* ctx);
 void blitz_cpu_punt_fake(uint8_t* rdram, recomp_context* ctx, int second_roll);
 void blitz_cpu_fg_fake(uint8_t* rdram, recomp_context* ctx);
 int blitz_cpu_go_for_two(uint8_t* rdram, recomp_context* ctx);
+int blitz_cpu_conversion_select(uint8_t* rdram);
+void blitz_cpu_conversion_answer(uint8_t* rdram, recomp_context* ctx);
 // Settings → Rules → Autopilot Skill (src/game/autopilot.cpp): the CPU levels while Autopilot plays.
 void blitz_autopilot_skill(uint8_t* rdram);
 #endif

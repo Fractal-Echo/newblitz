@@ -22,6 +22,9 @@
 #include <atomic>
 extern "C" volatile int blitz_ds_res_max;  // lib/rt64 rt64_workload_queue.cpp: GFX dsmax
 extern "C" void blitz_savestate_mark(int op, const char* name);  // savestate.cpp: MARK
+extern "C" void blitz_checkpoint_test_clock(uint32_t clock);     // checkpoint.cpp: CLOCK
+extern "C" void blitz_ot_test_period(int n);                    // house_rules.cpp: OTPERIOD
+extern "C" void blitz_ot_test_try(void);                        // house_rules.cpp: OTTRY
 extern "C" void blitz_board_flip(int end);  // board_digits.cpp: BOARD
 extern "C" int blitz_savestate_busy(void);    // savestate.cpp: HOLD
 extern "C" void blitz_savestate_quiet(int on);
@@ -98,6 +101,9 @@ namespace blitz {
     void tall_set(const std::string& name, float value);  // tall_view.cpp
     void play_art_live(const std::string& args);          // play_art.cpp
     void autopilot_live(const std::string& args);         // autopilot.cpp
+    void playoff_live(const std::string& args);           // playoff.cpp
+    void playoff_champion_live(const std::string& args);  // playoff_champion.cpp
+    void pregame_live_play();                              // season_pregame.cpp
     void autopilot_input_first(int port, uint16_t* buttons, float* x, float* y);
     void autopilot_input_last(int port, uint16_t* buttons, float* x, float* y);
 }
@@ -431,6 +437,38 @@ namespace {
             blitz::autopilot_live(rest);
             return true;
         }
+        if (word == "CHAMPION") {  // "CHAMPION user|cpu|nfl [TEAM]|t <ms>|lean on|off|close": the champion screen, made-up results (playoff_champion.cpp)
+            std::string rest;
+            std::getline(ss, rest);
+            blitz::playoff_champion_live(rest);
+            return true;
+        }
+        if (word == "PREGAME") {  // "PREGAME play": the pre-game screen's Play (season_pregame.cpp)
+            blitz::pregame_live_play();
+            return true;
+        }
+        if (word == "PLAYOFF") {  // "PLAYOFF new cfp12 A,B,... [USER]|next|sim|simall|show|cancel|status" (playoff.cpp)
+            std::string rest;
+            std::getline(ss, rest);
+            blitz::playoff_live(rest);
+            return true;
+        }
+        if (word == "CLOCK") {  // "CLOCK 0x0200": the game clock 0:02 (min<<16 | sec<<8), set at the clock's next tick: tests only
+            std::string v;
+            ss >> v;
+            blitz_checkpoint_test_clock((uint32_t)std::stoul(v, nullptr, 0));
+            return true;
+        }
+        if (word == "OTTRY") {  // "OTTRY": the next college overtime possession starts as a try from the 3: tests only
+            blitz_ot_test_try();
+            return true;
+        }
+        if (word == "OTPERIOD") {  // "OTPERIOD 2": overtime periods already played (house_rules.cpp): tests only
+            int n = 0;
+            ss >> n;
+            blitz_ot_test_period(n);
+            return true;
+        }
         if (word == "PEEK") {  // "PEEK 0x80720E80 10": that many words, to the log
             std::string a;
             int n = 1;
@@ -723,6 +761,7 @@ namespace blitz {
 
     void pregame_input_filter(int port, uint16_t* buttons);  // season_pregame.cpp
     void tsbar_input_filter(int port, uint16_t* buttons);    // team_select_bar.cpp
+    void playoff_input_filter(int port, uint16_t* buttons);  // playoff_pregame.cpp
 
     // Returning false makes the runtime report "no response" for the port, as for an empty one.
     void receiver_targets_filter(int port, uint16_t* buttons, float* x, float* y);  // receiver_targets.cpp
@@ -768,6 +807,9 @@ namespace blitz {
             }
         }
         if (controller_num == 0) add_scripted(buttons, x, y);
+        // playoff_pregame.cpp: buttons held as Playoffs' screens close stay theirs; the main menu's entry takes C-right. After
+        // the app's own presses (its way to the kickoff starts after the latch is let go) and scripted ones (tests).
+        playoff_input_filter(controller_num, buttons);
         onside_input(controller_num, buttons, x, y);  // before Receiver Buttons and menu steps change anything
         // Last, so a scripted press goes through Receiver Buttons and menu steps the way a controller's does.
         receiver_targets_filter(controller_num, buttons, x, y);

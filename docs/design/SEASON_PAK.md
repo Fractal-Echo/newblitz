@@ -87,6 +87,17 @@ uniforms/ art/files/ art/vs_right/ announcer/ houston/ probowl/
 - **Headshots** (crew.cpp): ESPN photos only in a private build, or with the pak when its pak.json says `headshots`
   and the server's catalog hasn't switched them off. Otherwise no request leaves the app; the cards show Blitz
   portraits.
+- **League paks' headshots** (1.1.0; the team, 2026-12-09: photos for every pak): a league pak carries ESPN college-football
+  athlete ids, never images. `packs/<id>/headshots.json` (`blitz-headshots/1`, `"source": "espn-college-football"`,
+  `"players": {"lg-<team>-<number>-<name>": "<athlete id>"}`, keys as crew_league.h's ids; `tools/league_headshots.py`
+  makes it from the research handoff's `espn_athlete_id`s, or by matching ESPN's roster for the team on jersey number and
+  last name, leaving anyone it can't match, who then shows his Blitz portrait). It's a side file because older apps refuse
+  unknown keys in pack.json but never open it. The gate is the pak's own pak.json `"headshots": true`
+  (`make_season_pak.py pak --headshots on`, `make pak-league HEADSHOTS=on`) AND the same catalog switch as the season's
+  (`"headshots": false` on the season2026 entry turns every pak's photos off; no catalog read yet is off too). The 2026
+  Season pak isn't needed. Caching, the workers, the hover and background prefetch and the fallback are the NFL's
+  (crew.cpp); a league player's face key is `cfb<id>` so the two lists never share a cached file. Older builds ignore
+  pak.json's key and the file. A source other than ESPN college football is read as no photos; the CFL has none.
 - **Devices**: Send to iPhone / Android / PS5 puts `season2026.nbpak` in the device's drop folder beside the ROM; the
   app installs it at its next start, before the game (`paks_at_launch`), then removes it there. A pak copied there by
   hand works the same. A pak that fails is renamed `.failed` with a notice.
@@ -312,6 +323,12 @@ one the Realism options can show, so the player can change it afterwards:
 and a missed field goal score nothing, ball at `single_spot`) or `"classic"` (the CFL to 2025: those too);
 `single_spot` 20-45 (after a single or a no-score kick out of the end zone; after a missed field goal the better of
 it and the old line of scrimmage); `interception_touchback` 20-45; `pat_miss` true/false; `name` (1-20 characters).
+`overtime` (1.1.0 beta 1.1 on, build 1250) `"blitz"` (up to 3 overtimes, then a tie), `"one"` (one, then a tie) or
+`"college"` (current NCAA: each team one possession from the opponent's 25 with no clock, the order flips each
+period, touchdowns go for two from the second overtime, alternating two-point plays from the 3 from the third). Unlike
+the other keys, `overtime` also applies in Playoffs (a pak's bracket played as a season), and playoff games never end
+tied whichever overtime is set (house_rules.cpp, src/game/college_ot.h, docs/PLAYOFF_MODE.md 2.10). Builds before 1250
+refuse the key: a pak using it needs `MIN_BUILD=1250` or later.
 Unknown keys or values fail the pak. **Builds before 1.0.7 refuse a league with `"rules"`** (the league's keys are
 checked strictly), so post such a pak with `NEWER=1 MIN_BUILD=<the 1.0.7 build>` (above). `tools/leagues/cfl.json`
 carries the CFL's; `make_league_pak.py --league cfl --rules --out <pack folder>` stamps them into a built pack.json

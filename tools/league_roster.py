@@ -14,7 +14,12 @@ Checks the game's own rules first (slot 0-15 once each, slot 3 named, names of 1
 skin 0-5, heavy 0/1) and stops on any break: nothing is renamed or renumbered. Duplicate jersey numbers in a team are
 legal (the parser doesn't check them) and kept; each is listed, and one the research file doesn't document stops the run.
 
-An existing pack.json keeps its art keys (uniform_files, uniform_sets, vs_helmet_right, clashes_with) per team.
+BENCH (New Blitz 1.0.12+): a top-level "bench" list in selected_players.json, in the same wrapper as "players" (each
+entry's "blitz" object, its "slot" the starter's slot 0-14 he backs up; several may share one), becomes the team's
+"bench" in pack.json: Pick Your Crew's extra players. Each needs "last" and "number" and passes the same checks; at most
+30 a team. Older apps refuse a pak with "bench" (as they do "playoff" and "set_vs_helmets").
+
+An existing pack.json keeps its art keys (uniform_files, uniform_sets, vs_helmet_right, set_vs_helmets, clashes_with) per team.
 
 CURRENT LINEUP (2026-11-28): with --current, the same checks run over each <research>/<ID>/selected_players_current.json
 and the result goes to <pack folder>/lineups/current.json (format blitz-lineup/1, src/game/content_pack_tp.cpp parse_lineup),
@@ -39,7 +44,7 @@ from make_league_pak import load_league  # noqa: E402
 
 PLAYER_KEYS = {"slot", "expect", "last", "number", "size", "skin", "heavy", "announcer_call"}
 RATINGS = ["passing", "rushing", "linemen", "defense", "special_teams"]
-ART_KEYS = ["uniform_files", "uniform_sets", "vs_helmet_right", "clashes_with", "uv_override", "cart_files"]
+ART_KEYS = ["uniform_files", "uniform_sets", "vs_helmet_right", "set_vs_helmets", "clashes_with", "uv_override", "cart_files"]
 
 
 def drawable(s, name):
@@ -77,6 +82,27 @@ def runtime_player(p, where):
     if out.get("announcer_call", "none") not in ("none", "keep"):
         raise SystemExit(f"{where}: announcer_call {out['announcer_call']!r}")
     return out
+
+
+BENCH_MAX = 30
+
+
+def team_bench(d, tid):
+    """The research file's "bench" as pack.json's: each player's runtime object, slot 0-14, a name and a number."""
+    bench = []
+    for p in d.get("bench") or []:
+        where = f"{tid} bench {p.get('full_name', '?')}"
+        b = runtime_player(p, where)
+        if "expect" in b:
+            raise SystemExit(f"{where}: a bench player has no \"expect\"")
+        if b["slot"] > 14:
+            raise SystemExit(f"{where}: slot {b['slot']} isn't a starter's (0-14)")
+        if not b.get("last") or "number" not in b:
+            raise SystemExit(f"{where}: a bench player needs a name and a number")
+        bench.append(b)
+    if len(bench) > BENCH_MAX:
+        raise SystemExit(f"{tid}: {len(bench)} bench players, at most {BENCH_MAX}")
+    return sorted(bench, key=lambda p: p["slot"])
 
 
 def team_players(path, tid):
@@ -147,7 +173,7 @@ def main(argv=None):
     ap.add_argument("--league", default="pac12", help="tools/leagues/<name>.json, or a path to a league config")
     ap.add_argument("--teams", help="comma-separated ids (default: every team in the league config)")
     ap.add_argument("--modes", default="arcade,tournament")
-    ap.add_argument("--version", default="2026.11.27")
+    ap.add_argument("--version", help="the pak's version (default: the old pack.json's, else the league config's)")
     ap.add_argument("--current", action="store_true", help="build <pack folder>/lineups/current.json from selected_players_current.json")
     ap.add_argument("--as-of", help="with --current: the lineup's date (default: the files' snapshot)")
     ap.add_argument("--skins", help="tools/leagues/<league>_skins.json: shades by player_uid that replace the research file's")
@@ -159,6 +185,7 @@ def main(argv=None):
     if a.current:
         return current_lineup(a, research, pack_path)
     want = set(a.teams.split(",")) if a.teams else None
+    cfg = load_league(a.league)
     old = json.loads(pack_path.read_text()) if pack_path.exists() else {}
     old_teams = {t["id"]: t for t in old.get("teams", [])}
     teams, report = [], []
@@ -172,19 +199,29 @@ def main(argv=None):
             if k in old_teams.get(tid, {}):
                 team[k] = old_teams[tid][k]
         team["ratings"] = {k: ratings[k] for k in RATINGS if k in ratings}
+        # The CPU's strength: the league config's (make_league_pak --skill), else the pak's own. A rebuild used to drop it.
+        skill = ct.get("cpu_skill", old_teams.get(tid, {}).get("cpu_skill"))
+        if skill is not None:
+            team["cpu_skill"] = skill
         team["players"] = players
+        bench = team_bench(d, tid)
+        if bench:
+            team["bench"] = bench
         teams.append(team)
         qb = next(p for p in players if p["slot"] == 3)
-        report.append(f"{tid}: {len(players)} players, QB {qb['last']} #{qb.get('number')}, snapshot {d.get('snapshot')}"
+        report.append(f"{tid}: {len(players)} players, {len(bench)} on the bench, QB {qb['last']} #{qb.get('number')}, snapshot {d.get('snapshot')}"
                       + (", duplicate numbers kept: " + "; ".join(f"#{n} {'/'.join(v)}" for n, v in sorted(dups.items())) if dups else ""))
     pack = {
         "format": "blitz-pack/2",
-        "id": old.get("id", "pac12"),
-        "title": old.get("title", "Blitz: Pac-12"),
-        "version": a.version,
+        "id": old.get("id") or cfg.get("id", "pac12"),
+        "title": old.get("title") or cfg.get("title", "Blitz: Pac-12"),
+        "version": a.version or old.get("version") or cfg.get("version", "2026.11.27"),
         "requires_rom": "blitz2000-teamplus",
+        # The old pack.json's league block is kept (its name, rules, playoff, cart_files ...): only the modes change.
         "league": {
-            "name": "Pac-12",
+            **old.get("league", {}),
+            **({"playoff": cfg["playoff"]} if "playoff" in cfg else {}),
+            "name": cfg.get("name", old.get("league", {}).get("name", "Pac-12")),
             "modes": a.modes.split(","),
             "ladder": old.get("league", {}).get("ladder", [["USU", "TXS"], ["CSU", "SDS"], ["ORS", "FRE"], ["WSU", "BSU"]]),
             "ladder_done": old.get("league", {}).get("ladder_done", ["BSU", "WSU", "FRE", "SDS"]),

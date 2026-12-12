@@ -1,7 +1,7 @@
 PY ?= python3
 VENV := .venv
 
-.PHONY: test-rom-upgrade psp-recomp regress ios-classic ios-modern win win-classic win-modern ps5-classic ps5-modern bundle bundle-classic bundle-teamplus recomp-modern houston team-art app-modern env venv test test-adv test-pak test-sync test-cloud test-cloud-ask test-sync-worker test-league test-play-art rom-scan rom-import rom-verify syms recomp n64recomp rsp patches app dist notarize rom2026 syms2026 recomp2026 app2026 dist2026 logo27
+.PHONY: test-rom-upgrade psp-recomp regress ios-classic ios-modern win win-classic win-modern ps5-classic ps5-modern bundle bundle-classic bundle-teamplus recomp-modern houston team-art app-modern env venv test test-adv test-playoff test-crew test-pak test-sync test-cloud test-cloud-ask test-sync-worker test-league test-ot test-play-art rom-scan rom-import rom-verify syms recomp n64recomp rsp patches app dist notarize rom2026 syms2026 recomp2026 app2026 dist2026 logo27
 
 env:            ## Check the toolchain
 	@./tools/check_env.sh
@@ -11,8 +11,13 @@ venv:           ## Python tools: ROM analysis (splat, spimdisasm), Pillow, dmgbu
 	$(VENV)/bin/pip install -q --upgrade pip
 	$(VENV)/bin/pip install -q -r requirements.txt
 
-test: test-adv test-pak test-screens test-sync test-cloud test-cloud-ask test-content-ask test-league test-sync-worker test-rom-upgrade
+test: test-adv test-playoff test-ot test-crew test-pak test-screens test-sync test-cloud test-cloud-ask test-content-ask test-league test-sync-worker test-rom-upgrade test-coop
 	$(VENV)/bin/python -m unittest discover -s tests -v
+
+test-coop:      ## Unit tests for Co-op Season (src/game/season_coop.h): which Controller Select results are kept, right moves held at the middle
+	@mkdir -p build/tests
+	clang++ -std=c++20 -O1 -g -Wall -Wextra tests/season_coop_test.cpp -o build/tests/season_coop_test
+	build/tests/season_coop_test
 
 test-screens:   ## Unit tests for Settings → Two Screens' presets and Custom Layout (src/game/two_screens.h) against tall_view.cpp
 	@mkdir -p build/tests
@@ -40,6 +45,23 @@ test-adv:       ## Unit tests for Advanced mode's league model (standings, tiebr
 	@mkdir -p build/tests
 	clang++ -std=c++20 -O1 -g -Wall -isystem lib/N64ModernRuntime/thirdparty tests/adv_league_test.cpp src/game/adv_league.cpp -o build/tests/adv_league_test
 	@if [ -f packs/blitz2026/pack.json ]; then build/tests/adv_league_test packs/blitz2026/pack.json; else echo "adv_league: skipped (no packs/blitz2026)"; fi
+
+test-crew:   ## Unit tests for Pick Your Crew's league pak rosters (src/game/crew_league.h): opening, current lineup, bench
+	@mkdir -p build/tests
+	clang++ -std=c++20 -O1 -g -Wall -Wextra -Isrc/game -isystem lib/N64ModernRuntime/thirdparty tests/crew_league_test.cpp -o build/tests/crew_league_test
+	build/tests/crew_league_test
+
+test-playoff:   ## Unit tests for the brackets (src/game/playoff_bracket.cpp: 12-team CFP, NFL 14 re-seeded, 2-64 teams) and Playoffs only's season weeks (adv_playoffs.cpp)
+	@mkdir -p build/tests
+	clang++ -std=c++20 -O1 -g -Wall -Wextra -isystem lib/N64ModernRuntime/thirdparty tests/playoff_bracket_test.cpp src/game/playoff_bracket.cpp -o build/tests/playoff_bracket_test
+	build/tests/playoff_bracket_test
+	clang++ -std=c++20 -O1 -g -Wall -Wextra -isystem lib/N64ModernRuntime/thirdparty tests/adv_playoffs_test.cpp src/game/adv_playoffs.cpp src/game/playoff_bracket.cpp -o build/tests/adv_playoffs_test
+	build/tests/adv_playoffs_test
+
+test-ot:        ## Unit tests for the overtime rules (src/game/college_ot.h: college overtime's possessions, two-point plays, no ties)
+	@mkdir -p build/tests
+	clang++ -std=c++20 -O1 -g -Wall -Wextra tests/college_ot_test.cpp -o build/tests/college_ot_test
+	build/tests/college_ot_test
 
 test-pak:       ## Unit tests for the Controller Pak stub guard and history (src/game/pak_guard.cpp); PAK_GOOD=/PAK_WIPED= replay a real wipe
 	@mkdir -p build/tests
@@ -285,10 +307,10 @@ pak-2026:   ## build/paks/season2026.nbpak (+ its versioned name and catalog.jso
 	$(PY) tools/make_season_pak.py build --pack packs/blitz2026 --rosters build/blitz-rosters --houston build/engine32/houston \
 		--app-folder $(SEASON_APP_FOLDER) --parts "$(SEASON_PARTS)" --out build/paks
 
-pak-league:   ## build/paks/<ID>-<VERSION>.nbpak from a league's roster pack, its entry put into build/paks/catalog.json (ID= TITLE= PACK= VERSION=; SUMMARY=, PARTS="<dir>=uniforms ...", AUTO=off, MIN_BUILD=<n>; NEWER=1: for builds from MIN_BUILD on, the entry kept for older ones; OUT=<dir>)
+pak-league:   ## build/paks/<ID>-<VERSION>.nbpak from a league's roster pack, its entry put into build/paks/catalog.json (ID= TITLE= PACK= VERSION=; SUMMARY=, HEADSHOTS=on: the pack folder holds headshots.json (tools/league_headshots.py), PARTS="<dir>=uniforms ...", AUTO=off, MIN_BUILD=<n>; NEWER=1: for builds from MIN_BUILD on, the entry kept for older ones; OUT=<dir>)
 	@test -n "$(ID)" && test -n "$(TITLE)" && test -n "$(PACK)" && test -n "$(VERSION)" || { echo "usage: make pak-league ID=pac12 TITLE=\"Blitz: Pac-12\" PACK=packs/pac12 VERSION=2026.11.27"; exit 2; }
 	$(PY) tools/make_season_pak.py pak --id "$(ID)" --title "$(TITLE)" --pack "$(PACK)" --version "$(VERSION)" \
-		$(if $(SUMMARY),--summary "$(SUMMARY)") $(foreach p,$(PARTS),--part "$(p)") $(if $(AUTO),--auto $(AUTO)) $(if $(MIN_BUILD),--min-build $(MIN_BUILD)) $(if $(NEWER),--newer) --out $(or $(OUT),build/paks)
+		$(if $(SUMMARY),--summary "$(SUMMARY)") $(foreach p,$(PARTS),--part "$(p)") $(if $(AUTO),--auto $(AUTO)) $(if $(MIN_BUILD),--min-build $(MIN_BUILD)) $(if $(NEWER),--newer) $(if $(HEADSHOTS),--headshots $(HEADSHOTS)) --out $(or $(OUT),build/paks)
 
 .PHONY: pak-2026 pak-league
 

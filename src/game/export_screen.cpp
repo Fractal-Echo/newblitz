@@ -21,6 +21,9 @@
 namespace blitz {
 #if BLITZ_ENGINE_ORIGINAL
     bool original_game();  // adv_mode.cpp
+    bool league_active();  // content_pack_tp.cpp: a league pak
+    struct LeaguePlayoff;
+    const LeaguePlayoff* league_playoff();  // league_rules.h: its playoff, or nullptr
 #endif
     bool season_content();  // content_dirs.cpp: the 2026 Season is here
     void export_rom_go();  // export_rom.cpp: Export now, or once the game has started
@@ -64,6 +67,9 @@ namespace {
         {"export_codes", "Blitz Codes", "Rules' codes and choices (heads, weather, stadium, turbo …) on in every game. The gameplay ones stay off in Season."},
         {"export_home", "Home Field", "Rules → Home Field: the home team's grass or turf, and no rain or snow under a roof."},
         {"export_realism", "Realism", "Rules → Realism: first-down yards, touchback spot, two-point spot, missable extra points, one overtime. Season too."},
+        // Not a shortcut's: set_values leaves it alone (off unless you turn it on).
+        {"export_coop", "Co-op Season",
+         "A friend joins your team in Season: Controller Select before each game (with two controllers), or START mid-game. Your side only; two players at most."},
     };
 
     struct Shortcut {
@@ -90,6 +96,23 @@ namespace {
 #endif
         {2, "CUSTOM", "Pick the extras yourself below.", {}, true},
     };
+
+    // A shortcut's words; a league pak's carts play its own modes (export_rom.cpp install_league_menu), and its
+    // playoff only on Lite: Season and Full (install_cart_playoffs).
+    std::string about_of(const Shortcut& s) {
+#if BLITZ_ENGINE_ORIGINAL
+        if (blitz::league_active()) {
+            const bool po = blitz::league_playoff() != nullptr;
+            if (s.value == 3) return po ? "Every uniform. The pak's modes; no Playoffs (Lite: Season has them). Any N64 or emulator."
+                                        : "Every uniform. The pak's modes. Any N64 or emulator.";
+            if (s.value == 1) return po ? "The pak's Playoffs on the main menu, with home and away uniforms. Any N64."
+                                        : "Home and away uniforms. The pak's modes. Any N64.";
+            if (s.value == 0) return po ? "Everything, the pak's Playoffs too. On a real N64 they need an Expansion Pak."
+                                        : "Everything. The pak's modes.";
+        }
+#endif
+        return s.about;
+    }
 
     recomp::config::Config& cfg() { return recompui::config::get_config("export"); }
     bool on(const char* id) { return std::get<bool>(cfg().get_option_value(id)); }
@@ -170,6 +193,7 @@ namespace {
         for (const Shortcut& s : shortcuts) {
             if (s.value != value || s.custom) continue;
             for (const Extra& e : extras) {
+                if (std::string(e.id) == "export_coop") continue;  // yours alone: no shortcut turns it on
                 bool v = true;
                 for (const char* off : s.off) if (std::string(off) == e.id) v = false;
                 if (on(e.id) != v) cfg().update_option_value(e.id, v);
@@ -302,13 +326,13 @@ namespace {
             b->set_justify_content(JustifyContent::FlexStart);
             b->set_gap(blitz::ui::px(3));
             text(b, s.name, theme::Typography::Header3, 18, Color{242, 242, 242, 255});
-            Label* a = text(b, s.about, theme::Typography::Body, 11, Color{184, 196, 218, 255});
+            Label* a = text(b, about_of(s), theme::Typography::Body, 11, Color{184, 196, 218, 255});
             a->set_white_space(WhiteSpace::Normal);
             a->set_line_height(blitz::ui::px(14));
             a->set_text_align(TextAlign::Left);
             const Shortcut* sp = &s;
             b->add_pressed_callback([sp] { apply(*sp); });
-            b->set_focus_callback([sp](bool f) { if (f) sc.about->set_text(sp->about); });
+            b->set_focus_callback([sp](bool f) { if (f) sc.about->set_text(about_of(*sp)); });
             sc.cuts.push_back({b, sp});
             if (s.value == 0) sc.first = b;
         }
@@ -359,7 +383,11 @@ namespace {
             blitz::set_league(choices[(at + 1) % choices.size()].value);
             restyle();
             sc.about->set_text(blitz::league_id().empty() ? "NFL 2026: the season, Arcade and Tournament, with the kinds above."
-                                                          : "A league pak's cart: its teams in Arcade and Tournament, in Lite: Arcade's room.");
+#if BLITZ_ENGINE_ORIGINAL
+                                                          : blitz::league_playoff() != nullptr
+                                                                ? "A league pak's cart: its teams in Arcade and Tournament, and its Playoffs on Lite: Season or Full."
+#endif
+                                                                : "A league pak's cart: its teams in Arcade and Tournament, in Lite: Arcade's room.");
         });
         lb->set_focus_callback([](bool f) { if (f) sc.about->set_text("Whose cart: NFL 2026 or a league pak you've installed (the same as Settings → League)."); });
 #endif

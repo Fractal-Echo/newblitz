@@ -1,5 +1,80 @@
 # Changelog
 
+## 1.1.0
+
+Playoffs: a league pak can bring a bracket, and New Blitz plays it as a season. First up, the CFP 2026 Challenge, with
+college overtime. And Co-op Season: a friend joins your team for the whole season.
+
+### New since the 1.1.0 beta
+
+- **Co-op Season:** a friend can join your team in Season, as in Arcade, two players at most (the CPU's side stays
+  closed). Turn on **Settings → Season → Co-op Season** (off by default). With a second controller connected, the
+  game's own Controller Select comes up before each Season game: push your controller to the left, and player 2
+  pushes theirs to the left too, or leaves it in the middle to watch. During a game, player 2 can also press START to
+  join in, like Arcade, and if player 2's controller is turned off or disconnects, they drop out at the next whistle and
+  the CPU takes their man back (START joins them again). Carts get the same from **Settings → Export → Co-op Season**
+  (off by default). Thanks to velvetkayak4821 for finding the game's season co-op switch and proving it on a real N64.
+- **Joining mid-game says when you're in:** "Player 2 is in: you'll get your player from the next play" (your man
+  arrives when the next play lines up), in Co-op Season and Arcade.
+- **If player 1's controller disconnects during a game, the game stops** with a notice until it's reconnected, or until
+  you pick another player 1 in **Settings → Players** (Make Player 1).
+- **The PS, Xbox and Home buttons no longer open Settings** (holding PS to turn a DualSense off opened it). Settings
+  opens from Create / Select (a tap), Select + Start, or the DualSense touchpad.
+- **College overtime.** Settings → Rules → Realism → Overtime has a third choice, **College** (today's NCAA rules): no
+  clock and no kickoff; each team gets one possession from the other's 25, the order flips each period, and the second
+  team knows what it needs. From the second overtime a touchdown must go for two; from the third, each overtime is one
+  two-point play each from the 3. A toast says who has the ball and what they need. In this app only (an exported cart
+  plays Blitz's overtime).
+- **The CFP 2026 Challenge plays college overtime** (its pak's new rule, `"overtime": "college"`; pak 2026.12.11.1).
+  In Playoffs the league's overtime applies (League Rules on); the rest of your Realism stays as shipped there.
+- **Playoff games never end tied.** Whatever the overtime setting, a Playoffs game keeps playing overtimes until someone
+  wins. Simulated bracket games that end level play overtime too, instead of the home side getting the extra point.
+- **CPU-vs-CPU games kick the extra point.** A playoff game you Watch went for two after every touchdown; now the CPU
+  kicks or goes for two by the same rules as against a human.
+- **The playoff champion screen shows for every finished final**, not only the first one in a run.
+- **"NFL Blitz 2000" in the game's own words now reads "New Blitz 2027"** (the season-end cards, the rating screens and
+  the exported playoff cart's words), in every League; Original 1999 keeps the cartridge's text.
+- **The attract demo skips the PLAYERS INC / nflplayers.com screen when a league pak is the League.**
+- **"No 2026 Season for now: this build has no New Blitz server" can't happen in a downloaded build any more.** The
+  season server's address was only in a small file beside the app; a copy without it couldn't reach the server. The
+  address is now built into the app too.
+- **RecompLauncher's setup step:** the launcher can hand New Blitz your cartridge when it installs the game.
+- League paks: `"rules": {"overtime": "college" | "blitz" | "one"}`; a pak using it needs 1.1.0 or later.
+
+### Playoffs (from the beta)
+
+- **Playoffs mode for league paks.** With a pak that has a bracket (the CFP 2026 Challenge's 12 teams), Season on the
+  main menu reads **PLAYOFFS**: pick your team and play through the bracket round by round, with the game's own Season
+  screens (schedule, results, seeds where the standings were, the round's name on the VS screen). The other games of
+  each round are simulated; the top seeds' byes, elimination (the rest of the bracket is played out at once) and the
+  final are all there. **PLAY GAME** plays your next game; **LOAD PLAYOFF** and **SAVE PLAYOFF** keep several
+  playoffs at once, and Save Sync and Cloud Sync carry them as "Playoffs (CFP 2026)". The NFL (no pak) keeps its
+  Season as before.
+- **View Bracket:** the whole bracket on one screen, phone to TV, no scrolling: every round side by side with seeds,
+  names, scores and the byes, your team highlighted. Open it from **View Bracket** on the playoffs menu.
+- **A champion screen** when the bracket is decided, whoever wins it: the champion's colours and logo, the final score,
+  the road to the title round by round, and how far your team got. **Share** sends a picture of it through the phone's
+  share sheet; on a computer, **Save Image** puts it in the Screenshots folder. **View Bracket** from there too.
+- **Before each playoff game, a pre-game screen** as in Season: both teams with their seeds and the round, a uniform
+  for each team (home, away or one of the pak's alternates), and **Pick Your Crew**.
+- **Picking your Season or Playoffs team is just that:** no uniform picker and no Pick Your Crew at that team select
+  (you play as that team all season). Both are on the pre-game screen before each game, as before. Random Team stays.
+- **Pick Your Crew with league paks:** the CFP 2026 Challenge, Pac-12 and CFL paks pick from their own players,
+  including a pak's bench (the CFP pak has one: the players behind each team's starters). Each league keeps its own
+  picks.
+- **Pick Your Crew shows real player photos with the league paks too.** The CFP 2026 Challenge and the Pac-12 cards show
+  each player's headshot (loaded from ESPN as with the NFL, kept on the device, a few players without one keep their
+  Blitz portraits), and the CFL keeps Blitz portraits. They come with the paks' next versions and follow the same
+  server switch as the NFL's photos.
+- **VS helmets follow the uniform worn:** with a league pak's alternates, the VS screen shows the helmet of the set each
+  team wears.
+- **Playoffs on carts:** a Lite: Season or Full ROM made from a pak with a bracket plays it (2 to 32 seeds, byes for
+  the top seeds, re-seeded brackets too). Lite: Arcade carts play Arcade as before.
+- **A league pak's note shows once:** the "this pak plays ..." note on the main menu now shows on the first launch
+  with a pak, not every time.
+- **A league pak can carry a bracket and a bench** (pack.json's `"playoff"` and teams' `"bench"`): such a pak needs
+  this version or later. A bracket this version can't play still leaves the pak's other modes.
+
 ## 1.0.12 (unreleased)
 
 A fix release: Macs on macOS 26 start again, smoother players at high frame rates, Full ROMs play the 2026 season, and

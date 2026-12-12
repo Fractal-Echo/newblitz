@@ -76,6 +76,8 @@ namespace {
         std::string id, title;
         std::string current;  // the label of its current lineup ("as of Nov 28"), "" when the pak has none
         int league_teams = 0;  // a league pak's team count (0: not a league pak)
+        std::string league_name;  // its league's own name ("CFP 2026"), "" when none
+        bool playoff = false;     // its league has a "playoff": its Season is the bracket (Playoffs only)
     };
     std::mutex packs_mutex;
     std::vector<Pack> packs;
@@ -104,7 +106,13 @@ namespace {
                     nlohmann::json j = nlohmann::json::parse(in);
                     if (j.value("format", "") != "blitz-pack/2") continue;
                     int league_teams = j.contains("league") && j.contains("teams") && j["teams"].is_array() ? (int)j["teams"].size() : 0;
-                    out.push_back({id, j.value("title", id), "", league_teams});
+                    Pack p{id, j.value("title", id), "", league_teams};
+                    if (j.contains("league") && j["league"].is_object()) {
+                        const nlohmann::json& l = j["league"];
+                        if (l.contains("name") && l["name"].is_string()) p.league_name = l["name"].get<std::string>();
+                        p.playoff = l.contains("playoff") && l["playoff"].is_object();
+                    }
+                    out.push_back(std::move(p));
                 }
                 catch (...) {
                 }
@@ -233,6 +241,20 @@ namespace blitz {
             blitz::roster_room_open();
         });
         add_season_mode_option(c);
+        // Co-op Season (season_coop.cpp, docs/COOP_SEASON.md; found by velvetkayak4821): read as each game starts.
+        c.add_bool_option("season_coop", "Co-op Season",
+                          "A friend plays on your team in Season games, as in Arcade. Two players at most; the CPU's "
+                          "side stays closed."
+                          "<br /><br />"
+                          "<b>On</b>: with a second controller connected, the game's Controller Select comes up before "
+                          "each Season game. Push your controller to the left; player 2 pushes theirs to the left too, "
+                          "or leaves it in the middle. During a game, a controller that isn't playing can press START "
+                          "to join your team."
+                          "<br /><br />"
+                          "<b>Off</b>: Season as always, one player."
+                          "<br /><br />"
+                          "Exported carts have their own switch: Settings → Export → Co-op Season.",
+                          false);
         // A hidden mark: the next new season isn't asked "Standard or Advanced?" (that answer just restarted the game).
         c.add_bool_option("season_ask_skip", "", "", false, true);
         c.set_load_callback([] {
@@ -324,6 +346,16 @@ namespace blitz {
         return it == titles_seen.end() ? id : it->second;
     }
 
+    // Save Sync's name for a pack's Advanced saves: "Playoffs (CFP 2026)" for a league pak whose Season is its bracket
+    // (its league's name, else its title); "" for any other pack (Save Sync then says "Advanced (<id>)"). Any thread.
+    std::string league_playoffs_label(const std::string& id) {
+        std::lock_guard lock{packs_mutex};
+        packs_fresh();
+        for (const Pack& p : packs)
+            if (p.id == id && p.league_teams > 0 && p.playoff) return "Playoffs (" + (p.league_name.empty() ? p.title : p.league_name) + ")";
+        return {};
+    }
+
     std::string league_id() { return league_value(); }
 
     // The chosen league pak's current lineup label, "" when it has none (or the NFL is chosen).
@@ -402,7 +434,8 @@ namespace blitz {
             league_menu_hook(title, modes);
             return;
         }
-        post_notice(title + " plays " + modes + ". To play a Season, switch League to " + nfl_label + " in Settings → Teams.");
+        post_notice(title + " plays " + modes + ". To play " + (modes.find("Playoffs") != std::string::npos ? "an NFL" : "a") +
+                    " Season, switch League to " + nfl_label + " in Settings → Teams.");
     }
 
     // A message from the league and pak code (a pack that didn't load, a pak that didn't install): our modal where there is

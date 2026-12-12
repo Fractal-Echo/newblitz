@@ -57,6 +57,7 @@ extern "C" void blitz_ps5_crumb(const char* step);
 #define ps5_crumb(step) ((void)0)
 #endif
 
+extern "C" void blitz_e32_rename_text(uint8_t* rdram);  // engine32.cpp
 namespace blitz {
     void checkpoint_discard_on_quit();  // checkpoint.cpp
     void post_status(const std::string& msg);  // notices.cpp: shown as a toast (toast.cpp)
@@ -530,7 +531,9 @@ namespace {
         return true;
     }
 
+    std::atomic<uint32_t> restores{0};  // loads of any kind so far (blitz_savestate_restores)
     void restore_snapshot(uint8_t* rdram, recomp_context* ctx, int32_t self, const Snapshot& sn) {
+        restores++;
         // Every process thread is destroyed below (bypassing blitz_osDestroyThread), so no earlier restore's
         // waiting image may survive: it would take over whatever process the game creates next in that slot.
         pending_resume.clear();
@@ -596,6 +599,7 @@ namespace {
         // The Controller Pak isn't in a state, but the game's and libultra's memory of it is: brought up to date, so the
         // game never acts on the pak as it was when the state was taken (a stale page table deleted a note, 2026-11-26).
         blitz::pak_state_restored(rdram);
+        blitz_e32_rename_text(rdram);  // a state saved before the game's rename carries the cartridge's words
         put_context(ctx, sn.dispatcher);  // f_odd points into ctx: re-pointed (another session's address)
         fprintf(stderr, "[savestate] restored: %zu processes\n", sn.processes.size());
     }
@@ -1764,6 +1768,8 @@ namespace blitz {
 }
 
 // For phone controllers (phone_pads.cpp): 0 menus, 1 play select, 2 a play; the side with the ball.
+// Restores so far (a slot, a mark, Redo): season_coop.cpp's join watch doesn't take a load's other players for a join.
+extern "C" uint32_t blitz_savestate_restores(void) { return restores.load(); }
 extern "C" int blitz_play_mode(void) {
     if (!in_game.load()) return 0;
     return blitz_play_select_on_screen() ? 1 : 2;
@@ -1941,8 +1947,19 @@ static int auto_save_watch(void*, SDL_Event* e) {
     return 0;
 }
 
+#if BLITZ_MODERN
+namespace blitz {
+    void coop_drop_tick(uint8_t* rdram, recomp_context* ctx);  // season_coop.cpp
+    void join_watch_tick(uint8_t* rdram);
+}
+#endif
+
 extern "C" void blitz_savestate_tick(uint8_t* rdram, recomp_context* ctx) {
     static const bool validate = getenv("BLITZ_SS_VALIDATE") != nullptr;
+#if BLITZ_MODERN
+    blitz::coop_drop_tick(rdram, ctx);  // a Co-op Season player whose controller went drops out
+    blitz::join_watch_tick(rdram);      // a player who joined mid-game: logged, and told when he gets his man
+#endif
     static const bool watching = [] { SDL_AddEventWatch(auto_save_watch, nullptr); return true; }();
     (void)watching;
     dispatcher_ticks++;
@@ -1962,6 +1979,25 @@ extern "C" void blitz_savestate_tick(uint8_t* rdram, recomp_context* ctx) {
     for (int slot = 0; slot < 4; slot++) {
         int32_t port = MEM_W(0, (gpr)(int32_t)(0x802942A0 + 4 * slot));
         if (port >= 0 && port < 4) sides[port] = slot / 2;
+    }
+    // In a game, the side each controller really plays for, as the game's own player slots have it (the table above is
+    // Controller Select's, which a Season or playoffs game skips: it keeps the last exhibition's, so the touch buttons
+    // and the phones read the human as on offense while on defense). Player slot per port 0x8002AD94, human bits
+    // 0x802EA418, four players 0x80283BE8: as onside_assist.cpp's side_of.
+    if (phase == 2) {
+        const int32_t humans = MEM_W(0, (gpr)(int32_t)0x802EA418), four = MEM_W(0, (gpr)(int32_t)0x80283BE8);
+        for (int port = 0; port < 4; port++) {
+            int32_t slot = MEM_W(0, (gpr)(int32_t)(0x8002AD94 + 4 * port));
+            sides[port] = slot < 0 || slot > 3 || !(humans & (1 << slot)) ? -1 : four ? slot / 2 : (slot <= 1 ? slot : -1);
+        }
+    }
+    if (phase == 2) {  // each change, once: the touch buttons' and the phones' view of who is on offense
+        static int last_log = -2;
+        const int key = offense_side.load() | (sides[0] + 1) << 1 | (sides[1] + 1) << 4;
+        if (key != last_log) {
+            last_log = key;
+            fprintf(stderr, "[side] offense %d, controller 1 plays side %d, controller 2 side %d\n", offense_side.load(), sides[0], sides[1]);
+        }
     }
     for (int port = 0; port < 4; port++) port_side[port] = sides[port];
     int req = request.load();
@@ -2276,6 +2312,7 @@ extern "C" void blitz_redo_request() {}
 extern "C" void blitz_menu_step_input(int, uint16_t*) {}
 extern "C" void blitz_team_select_frame() {}
 extern "C" int blitz_play_mode(void) { return 0; }
+extern "C" uint32_t blitz_savestate_restores(void) { return 0; }
 extern "C" int blitz_offense_side(void) { return 0; }
 extern "C" int blitz_port_side(int) { return -1; }
 extern "C" int blitz_touch_port(void) { return 0; }

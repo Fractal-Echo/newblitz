@@ -260,5 +260,6 @@ namespace blitz {
         }
         // Bracket is on Teams now (its config, party.json, unchanged).
         recompui::config::set_tab_visible("party", false);
+        recompui::config::set_tab_visible("playoffs", false);  // Playoffs too
     }
 }

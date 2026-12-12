@@ -39,6 +39,11 @@ namespace blitz {
     // Settings → Media's Screenshots row: the folder opened (a computer's file browser, a phone's Files app).
     void media_open_screenshots();
 
+#if defined(BLITZ_IOS) || defined(__ANDROID__)
+    // The system's share sheet with a PNG and a line of text (the champion screen's Share; media_ios.mm, platform_android.cpp).
+    // Any thread. Phones only (BLITZ_HAS_SHARE_SHEET in blitz_platform.h).
+    void share_image(const std::filesystem::path& png, const std::string& text);
+#endif
 #if defined(BLITZ_IOS)
     // media_ios.mm. done(ok, why) on any thread.
     void ios_save_image_to_photos(const std::string& path, std::function<void(bool ok, const std::string& why)> done);

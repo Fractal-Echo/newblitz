@@ -231,7 +231,7 @@ Fill the `<...>` after the release exists. `description` is 163 characters (limi
   "name": "New Blitz 2027",
   "kind": "game",
   "category": "console-ports",
-  "description": "Native PS5 port of New Blitz 2027, a recompilation of NFL Blitz 2000 (N64) with modern rosters and online play. No game data included: needs your own USA v1.1 ROM.",
+  "description": "Native PS5 port of New Blitz 2027, a recompilation of NFL Blitz 2000 (N64) with modern rosters and online play. No game data included: needs your own USA v1.0 or v1.1 ROM.",
   "license": "GPL-3.0",
   "author": "Blitz Recomp",
   "version": "<tag, e.g. v1.0.4>",

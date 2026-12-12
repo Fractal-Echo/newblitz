@@ -43,10 +43,17 @@ extern "C" void blitz_redo_play_top(uint8_t* rdram);  // savestate.cpp
 extern "C" void blitz_redo_clear();
 extern "C" void blitz_autopilot_play_top(uint8_t* rdram);   // autopilot.cpp
 extern "C" void blitz_autopilot_game_over(uint8_t* rdram);
+extern "C" void blitz_playoff_game_over(uint8_t* rdram);  // playoff.cpp
+extern "C" int blitz_playoff_vs(uint8_t* rdram, recomp_context* ctx);
 namespace blitz { bool autopilot_engaged(); }
+#if BLITZ_ENGINE_ORIGINAL
+namespace blitz { bool playoffs_only_mode(); }  // adv_mode.cpp: a league pak's Season is its bracket
+#endif
 
 namespace blitz {
     void post_notice(const std::string& msg);  // notices.cpp
+    std::vector<int32_t> ot_checkpoint_words();                  // house_rules.cpp: the game's overtime (college_ot.h)
+    void ot_checkpoint_restore(const std::vector<int32_t>& w);
 }
 
 namespace {
@@ -81,6 +88,9 @@ namespace {
     constexpr uint32_t abbr[2] = {0x802E9458, 0x802E94BC};
 #endif
     constexpr int head_words = 10;  // magic, version, flavour, mode, slot0, slot1, clock, saved, abbr0, abbr1
+    // After the ranges (1.1.0 beta 1.1): the overtime block, ot_magic, its word count, then the words (house_rules.cpp).
+    // Older apps read only up to the ranges, so the file stays version 2 both ways.
+    constexpr uint32_t ot_magic = 0x4F545354;  // "OTST"
 
     std::mutex file_mutex;              // the game thread saves, the UI thread marks or discards
     std::atomic<bool> in_progress{false};  // a checkpointed game is being played right now
@@ -98,6 +108,7 @@ namespace {
         uint32_t mode = 0, slot0 = 0, slot1 = 0, clock = 0, saved = 0;
         char team[2][5] = {};
         std::vector<int32_t> words;
+        std::vector<int32_t> ot;  // the overtime block (empty: a file from before it)
 
         int quarter() const { return words.empty() ? 0 : words[0]; }
         int score(int side) const {
@@ -124,7 +135,13 @@ namespace {
         size_t n = 0;
         for (const Range& r : ranges) n += r.words;
         cp.words.resize(n);
-        return (bool)f.read(reinterpret_cast<char*>(cp.words.data()), n * 4);
+        if (!f.read(reinterpret_cast<char*>(cp.words.data()), n * 4)) return false;
+        uint32_t ot_head[2];
+        if (f.read(reinterpret_cast<char*>(ot_head), sizeof(ot_head)) && ot_head[0] == ot_magic && ot_head[1] <= 64) {
+            cp.ot.resize(ot_head[1]);
+            if (!f.read(reinterpret_cast<char*>(cp.ot.data()), cp.ot.size() * 4)) cp.ot.clear();
+        }
+        return true;
     }
 
     void write_file(const std::vector<uint32_t>& out) {
@@ -192,6 +209,16 @@ namespace {
     }
 
     bool restore_pending = false;
+
+    // A Season game while a league pak's Season is its bracket (Playoffs only).
+    bool bracket_game(uint8_t* rdram) {
+#if BLITZ_ENGINE_ORIGINAL
+        return rd(rdram, game_mode) == 2 && blitz::playoffs_only_mode();
+#else
+        (void)rdram;
+        return false;
+#endif
+    }
     uint32_t restored_clock = 0;
 
     // Save states put these back with the game (blitz_savestate.h).
@@ -239,8 +266,9 @@ extern "C" {
     void blitz_checkpoint_save(uint8_t* rdram) {
         blitz_redo_play_top(rdram);  // savestate.cpp: Redo Play's snapshot of this play
         blitz_autopilot_play_top(rdram);  // autopilot.cpp: on or off from this play
-        // An Autopilot game isn't anybody's to resume.
-        if (rd(rdram, phase) != 2 || !enabled() || blitz::autopilot_engaged()) return;
+        // An Autopilot game isn't anybody's to resume. Nor is a bracket game (Playoffs only, 1.1.0): "start an Arcade game
+        // with the same team" can't pick it up, so no "Recover last game?" after it and no "Your game is saved" on quitting.
+        if (rd(rdram, phase) != 2 || !enabled() || blitz::autopilot_engaged() || bracket_game(rdram)) return;
         // A game the player chose to keep waits for its own teams: another game neither replaces nor clears it.
         {
             Checkpoint kept;
@@ -262,6 +290,10 @@ extern "C" {
                                      abbr_word(0), abbr_word(1)};
         for (const Range& r : ranges)
             for (uint32_t k = 0; k < r.words; k++) out.push_back((uint32_t)rd(rdram, r.addr + 4 * k));
+        std::vector<int32_t> ot = blitz::ot_checkpoint_words();
+        out.push_back(ot_magic);
+        out.push_back((uint32_t)ot.size());
+        for (int32_t w : ot) out.push_back((uint32_t)w);
         write_file(out);  // an autosave ("saved" 0) until the player chooses to keep it
         in_progress = true;
     }
@@ -270,6 +302,7 @@ extern "C" {
     void blitz_checkpoint_clear(uint8_t* rdram) {
         blitz_redo_clear();  // game over: nothing to redo
         blitz_autopilot_game_over(rdram);
+        blitz_playoff_game_over(rdram);  // Playoffs: a bracket game's result
         in_progress = false;
         if (!keeping_other) discard();
     }
@@ -290,6 +323,7 @@ extern "C" {
         for (const Range& r : ranges)
             for (uint32_t k = 0; k < r.words; k++) wr(rdram, r.addr + 4 * k, cp.words[i++]);
         wr(rdram, game_clock, (int32_t)cp.clock);
+        if (!cp.ot.empty()) blitz::ot_checkpoint_restore(cp.ot);  // blitz_ot_game_init (next) takes it
         restored_clock = cp.clock;
         restore_pending = true;
         discard();  // used once; this game's autosaves take over
@@ -316,6 +350,12 @@ extern "C" {
         restore_pending = false;
         ctx->r16 = (int32_t)restored_clock;
         wr(rdram, game_clock, (int32_t)restored_clock);  // it stored the full quarter there on its way in
+    }
+
+    // Tests only (live command "CLOCK 0x0200" = 0:02, dev_input.cpp): the running clock set as a restore sets it.
+    void blitz_checkpoint_test_clock(uint32_t clock) {
+        restored_clock = clock;
+        restore_pending = true;
     }
 }
 
@@ -364,6 +404,7 @@ extern "C" {
     // game between these teams says it will be resumed. Font, group (0x59, cleared with the screen)
     // and depth are still set from the stadium line.
     void blitz_checkpoint_vs(uint8_t* rdram, recomp_context* ctx) {
+        bool playoff_line = blitz_playoff_vs(rdram, ctx) != 0;  // playoff.cpp: PLAYOFFS  <ROUND> where Season's week goes
         if (!enabled()) return;
         Checkpoint cp;
         if (!read_checkpoint(cp) || !matches(rdram, cp)) return;
@@ -374,7 +415,7 @@ extern "C" {
         for (size_t i = 0; i <= strlen(msg); i++) MEM_B(0, (gpr)(int32_t)(str + i)) = (int8_t)msg[i];
         gpr regs[5] = {ctx->r2, ctx->r4, ctx->r5, ctx->r6, ctx->r7};
         ctx->r4 = 256;
-        ctx->r5 = rd(rdram, game_mode) == 2 ? 96 : 120;  // under the helmets; clear of Season's week line
+        ctx->r5 = rd(rdram, game_mode) == 2 || playoff_line ? 96 : 120;  // under the helmets; clear of Season's week line
         ctx->r6 = 0x3FC00000;
         func_80279670(rdram, ctx);
         ctx->r4 = (int32_t)str;

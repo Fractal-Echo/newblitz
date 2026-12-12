@@ -24,9 +24,9 @@ v1.0 (the app updates a v1.0 dump to v1.1 with a small patch of the game's code,
 
 | Computer | File | How | State |
 |---|---|---|---|
-| **Windows** (x64) | `NewBlitz-v<version>-Windows-Setup.exe` | Run it: installs for you alone (no administrator), adds New Blitz to Start | Tested |
-| **Mac** (Apple Silicon) | `NewBlitz-v<version>-macOS.dmg` | Open it, drag New Blitz to Applications | Tested |
-| **Linux** (x86_64) | `NewBlitz-v<version>-x86_64.AppImage` | `chmod +x` it, run it | Untested |
+| **Windows** (x64) | `NewBlitz-vX.Y.Z-Windows-Setup.exe` | Run it: installs for you alone (no administrator), adds New Blitz to Start | Tested |
+| **Mac** (Apple Silicon) | `NewBlitz-vX.Y.Z-macOS.dmg` | Open it, drag New Blitz to Applications | Tested |
+| **Linux** (x86_64) | `NewBlitz-vX.Y.Z-x86_64.AppImage` | `chmod +x` it, run it | Untested |
 
 Then, from the computer app's **Blitz Builder** (Settings → General), pick where else to play:
 
@@ -46,7 +46,7 @@ No computer to set it up from? On an Android device, download
 [`NewBlitz-Android.apk`](https://github.com/blitzrecomp/newblitz/releases/latest/download/NewBlitz-Android.apk) (the
 same name every release, so [Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/blitzrecomp/newblitz)
 can keep it up to date), install it, open New Blitz and choose **Pick a File** to pick your ROM. The release page also
-has `NewBlitz-v<version>-iPhone.ipa`: its first screen says how to set it up from a computer, with **Pick a File
+has `NewBlitz-vX.Y.Z-iPhone.ipa`: its first screen says how to set it up from a computer, with **Pick a File
 Instead** below (or share the ROM to New Blitz from the Files app).
 
 Rather unzip than install? Each release also has `-macOS-arm64.zip`, `-Windows-x64.zip` and `-Linux-x64.tar.gz` (the

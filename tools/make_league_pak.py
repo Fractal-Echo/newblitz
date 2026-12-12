@@ -315,9 +315,18 @@ def helmet_shell(info):
 # A league's own rules (pack.json "league": {"rules"}; src/game/content_pack_tp.cpp parse_league_rules, league_rules.h):
 # each key optional, each value one Settings → Rules → Realism can show. App builds before 1.0.7 refuse a league with
 # "rules": post such a pak for newer builds only (make pak-league NEWER=1 MIN_BUILD=<the 1.0.7 build>; docs/RELEASE.md).
+def ascii_name(name):
+    """A set's name as the game's pack loader takes it (1-31 ASCII characters): curly quotes and dashes folded."""
+    for a, b in (("\u2019", "'"), ("\u2018", "'"), ("\u201c", '"'), ("\u201d", '"'), ("\u2013", "-"), ("\u2014", "-")):
+        name = name.replace(a, b)
+    return name.encode("ascii", "ignore").decode()[:31]
+
+
 RULES_KEYS = {"name": str, "downs": (3, 4), "first_down": (30, 20, 10), "two_point_from": (10, 3, 2),
               "touchback": (20, 25, 35), "single": ("off", "2026", "classic"), "single_spot": range(20, 46),
-              "interception_touchback": range(20, 46), "pat_miss": bool}
+              "interception_touchback": range(20, 46), "pat_miss": bool,
+              # 1.1.0 beta 1.1 on (older apps refuse it: give the pak that build as its min_build)
+              "overtime": ("blitz", "one", "college")}
 
 
 def league_rules(cfg):
@@ -350,19 +359,24 @@ def import_rules(a):
     pack["league"].pop("rules", None)
     if r is not None:
         pack["league"]["rules"] = r
+    pack["league"].pop("playoff", None)
+    if "playoff" in a.cfg:
+        pack["league"]["playoff"] = a.cfg["playoff"]
     path.write_text(json.dumps(pack, indent=1, ensure_ascii=False) + "\n")
     print(f"{path}: rules {json.dumps(r) if r else 'none'}")
 
 
 def pack_header(cfg):
     """pack.json without its teams, from the league config (the game reads league name, modes, ladder, ladder_done,
-    rules)."""
+    rules, playoff)."""
     league = {"name": cfg["name"], "modes": cfg.get("modes", ["arcade"])}
     for k in ("ladder", "ladder_done"):
         if k in cfg:
             league[k] = cfg[k]
     if league_rules(cfg) is not None:
         league["rules"] = cfg["rules"]
+    if "playoff" in cfg:  # the pak's own bracket (league_rules.h LeaguePlayoff); apps before it refuse the key
+        league["playoff"] = cfg["playoff"]
     return {"format": "blitz-pack/2", "id": cfg["id"], "title": cfg["title"], "version": cfg["version"],
             "requires_rom": "blitz2000-teamplus", "league": league}
 
@@ -388,7 +402,8 @@ def main(argv=None):
                     "build/league_uniforms/README.md): converts them into --out's files/added and points each team at them")
     ap.add_argument("--art", help="a folder of finished art (<ID>/logo.png, logo_small, title_city, title_team, win, helmet, "
                     "endzone at 4x): converts it into --out's files/ instead of drawing. Third-party marks stay out of git: "
-                    "point --out at an app folder's packs/pac12 (a user pack wins over the bundled one)")
+                    "point --out at an app folder's packs/pac12 (a user pack wins over the bundled one). A vs_sets.json "
+                    "there (team -> set -> helmet, helmet_right) gives sets their own VS helmets (\"set_vs_helmets\")")
     ap.add_argument("--handoff", help="a design handoff's league folder (league_pak_art_out/<league>: <ID>/team_art.json, "
                     "uniform_sets.json and their PNGs): the whole pak (art, uniforms with alternates, clashes) into --out")
     ap.add_argument("--research", help="with --handoff: league_pak_research/<league> (<ID>/selected_players.json)")
@@ -675,7 +690,7 @@ def import_uniforms(a):
                 set_files[part] = name
                 n += 1
             if set_files:
-                alts.append({"id": alt["set_id"], "name": alt["name"][:31], "dark": bool(alt.get("dark", True)), "files": set_files})
+                alts.append({"id": alt["set_id"], "name": ascii_name(alt["name"]), "dark": bool(alt.get("dark", True)), "files": set_files})
         if alts:
             team["uniform_sets"] = alts
         else:
@@ -731,6 +746,51 @@ def endzone_band_strips(band, w, h):
     return strip.crop((0, 0, w, h)), strip.crop((0, h, w, 2 * h))
 
 
+def vs_set_helmets(art, tid, info, added):
+    """A handoff's vs_sets.json (team -> set id -> {"helmet", "helmet_right"} PNG paths under art/) -> the team's
+    "set_vs_helmets" ({set: {"left", "right"}}): each look that isn't the team's own pair (<ID>/helmet.png and
+    helmet_right.png, compared by content) becomes two files/added images, <id>_v<n>l.wms and <id>_v<n>r.wms, encoded
+    as the team's own VS helmets are (the base's vs_left size, format and origin). Sets that share a look share its
+    files. {} without a vs_sets.json; the team's old set images are removed either way."""
+    for old in added.glob(f"{tid.lower()}_v[0-9]*.wms"):
+        old.unlink()
+    path = art / "vs_sets.json"
+    if not path.exists():
+        return {}
+    sets = json.loads(path.read_text()).get(tid, {})
+    digest = lambda rel: hashlib.sha256((art / rel).read_bytes()).hexdigest()
+    own = (digest(f"{tid}/helmet.png"), digest(f"{tid}/helmet_right.png"))
+    looks, out = {}, {}
+    for sid, pair in sets.items():
+        if not pair.get("helmet") or not pair.get("helmet_right"):
+            raise SystemExit(f"{path}: {tid}.{sid} needs both \"helmet\" and \"helmet_right\"")
+        key = (digest(pair["helmet"]), digest(pair["helmet_right"]))
+        if key == own:
+            continue
+        if key not in looks:
+            n = len(looks) + 1
+            names = (f"{tid.lower()}_v{n}l.wms", f"{tid.lower()}_v{n}r.wms")
+            added.mkdir(parents=True, exist_ok=True)
+            for rel, name in zip((pair["helmet"], pair["helmet_right"]), names):
+                img = Image.open(art / rel).convert("RGBA").resize((info["w"], info["h"]), Image.LANCZOS)
+                (added / name).write_bytes(wms.encode_type19(img, info["flags"] or 4, *info["origin"]))
+            looks[key] = names
+        out[sid] = {"left": looks[key][0], "right": looks[key][1]}
+    return out
+
+
+def set_vs_key(team, pairs):
+    """A team's "set_vs_helmets" in pack.json: only sets the team has (home, away, its uniform_sets), dropped when empty."""
+    have = {"home", "away"} | {s["id"] for s in team.get("uniform_sets", [])}
+    for sid in sorted(set(pairs) - have):
+        print(f"{team['id']}: vs_sets.json names set {sid!r}, which the pak doesn't have; skipped")
+    keep = {sid: v for sid, v in pairs.items() if sid in have}
+    if keep:
+        team["set_vs_helmets"] = keep
+    else:
+        team.pop("set_vs_helmets", None)
+
+
 def import_art(a):
     """Finished 4x PNGs -> the pak's .wms files, sized and placed like the drawn set; pack.json copied from the league's own (config "out").
 
@@ -747,6 +807,7 @@ def import_art(a):
         (out / "pack.json").write_text((ROOT / a.cfg["out"] / "pack.json").read_text())
     profile_logos = set(a.cfg.get("profile_logos", []))
     n = 0
+    set_vs = {}  # team -> its "set_vs_helmets" (vs_sets.json)
     for ct in a.cfg["teams"]:
         tid, base = ct["id"], ct["base"]
         if not (art / tid).is_dir():
@@ -810,6 +871,8 @@ def import_art(a):
             n += 1
         elif added.exists():
             added.unlink()  # the drawn one wouldn't match this art; the left helmet mirrored is closer
+        set_vs[tid] = vs_set_helmets(art, tid, bf["vs_left"], files / "added")
+        n += 2 * len({tuple(v.values()) for v in set_vs[tid].values()})
     # Point each team at its right helmet when the art has one (an older local pack.json may lack the key).
     pack = json.loads((out / "pack.json").read_text())
     for team in pack["teams"]:
@@ -818,6 +881,8 @@ def import_art(a):
             team["vs_helmet_right"] = name
         else:
             team.pop("vs_helmet_right", None)
+        if team["id"] in set_vs:
+            set_vs_key(team, set_vs[team["id"]])
     (out / "pack.json").write_text(json.dumps(pack, indent=1) + "\n")
     print(f"{out}: {n} images from {art}")
 
@@ -1021,14 +1086,15 @@ def import_handoff(a):
             if sid in ("home", "away"):
                 uniform_files.update({f"{p}_{sid}": f for p, f in got.items()})
             elif got:
-                extra.append({"id": sid, "name": meta.get("name", sid)[:31], "dark": bool(meta.get("dark", True)), "files": got})
+                extra.append({"id": sid, "name": ascii_name(meta.get("name", sid)), "dark": bool(meta.get("dark", True)), "files": got})
             tr["uniforms"][sid] = f"{len(got)}/10 parts"
         team["uniform_files"] = uniform_files
         # Set metadata for the picker and the clash check (src/game/content_pack_tp.cpp "uniform_sets").
-        meta_sets = [{"id": "home", "name": us["home"].get("name", "Home")[:31], "dark": bool(us["home"].get("dark", True))},
-                     {"id": "away", "name": us["away"].get("name", "Away")[:31], "dark": bool(us["away"].get("dark", False))}]
+        meta_sets = [{"id": "home", "name": ascii_name(us["home"].get("name", "Home")), "dark": bool(us["home"].get("dark", True))},
+                     {"id": "away", "name": ascii_name(us["away"].get("name", "Away")), "dark": bool(us["away"].get("dark", False))}]
         team["uniform_sets"] = meta_sets + extra
         team["_clash_suggestions"] = us.get("clash_suggestions", [])
+        set_vs_key(team, vs_set_helmets(src, tid, bf["vs_left"], added))  # a handoff's vs_sets.json, if it has one
 
         # Players: the research's selection, only the parser's keys.
         if research:
@@ -1058,6 +1124,10 @@ def import_handoff(a):
             if len(set(nums)) != len(nums):
                 warn(f"{tid}: duplicate jersey numbers {nums}")
             team["players"] = plist
+            from league_roster import team_bench  # noqa: PLC0415  (league_roster imports this module)
+            bench = team_bench(sel, tid)  # Pick Your Crew's extra players (pack.json "bench", 1.0.12)
+            if bench:
+                team["bench"] = bench
             tr["players"] = len(plist)
             tr["qb"] = f"{plist[3]['number']}-{plist[3]['last']}"
             bars = sel.get("team_bars")

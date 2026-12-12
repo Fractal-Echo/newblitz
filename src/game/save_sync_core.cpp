@@ -23,6 +23,11 @@ namespace blitz::savesync {
         constexpr const char* ready_mark = "ready";
         constexpr const char* sync_file = "sync.json";
         constexpr const char* settings_names[] = {"rules.json", "season.json"};
+        // Playoffs' brackets (playoff.cpp): <app>/playoffs/<league>.json, one per league. In the bundle as app/playoffs/...,
+        // listed under the manifest's "app_files" (a key older apps skip, so their imports still work), and taken with
+        // the settings (the same box, applied at the next start).
+        constexpr const char* playoffs_dir = "playoffs";
+        constexpr const char* app_prefix = "app/";
         constexpr size_t seen_cap = 64;
 
         // adv_save.cpp's season file: magic, version 2, stage, id, gen, seed, schedule, 32 franchises, the record's size,
@@ -118,7 +123,16 @@ namespace blitz::savesync {
             return f;
         }
 
+        std::function<std::string(const std::string&)>& advanced_label() {
+            static std::function<std::string(const std::string&)> f;
+            return f;
+        }
+
         std::string folder_label(const FolderId& f) {
+            if (f.kind == "advanced" && f.pack != "default" && advanced_label()) {
+                std::string own = advanced_label()(f.pack);
+                if (!own.empty()) return own;
+            }
             if (f.kind == "advanced") return f.pack == "default" ? "Advanced" : "Advanced (" + f.pack + ")";
             if (f.kind == "packs") return "Standard (" + f.pack + ")";
             return "Original 1999";
@@ -386,6 +400,29 @@ namespace blitz::savesync {
             return stamp((std::time_t)sb.st_mtime, "%Y-%m-%d %H:%M");
         }
 
+        // "playoffs/<name>.json", <name> letters, digits, '-' and '_' (what playoff.cpp writes).
+        bool playoff_name_ok(const std::string& name) {
+            const std::string pre = std::string(playoffs_dir) + "/";
+            if (name.rfind(pre, 0) != 0 || name.size() <= pre.size() + 5 || name.size() > pre.size() + 64) return false;
+            if (name.compare(name.size() - 5, 5, ".json") != 0) return false;
+            for (size_t i = pre.size(); i + 5 < name.size(); i++) {
+                char c = name[i];
+                if (!(std::isalnum((unsigned char)c) || c == '-' || c == '_')) return false;
+            }
+            return true;
+        }
+        // The brackets in the app folder, as "playoffs/<name>.json".
+        std::vector<std::string> playoff_files(const fs::path& app) {
+            std::vector<std::string> out;
+            std::error_code ec;
+            for (fs::directory_iterator it{app / playoffs_dir, ec}, end; !ec && it != end; it.increment(ec)) {
+                std::string name = std::string(playoffs_dir) + "/" + str(it->path().filename());
+                if (it->is_regular_file(ec) && playoff_name_ok(name)) out.push_back(name);
+            }
+            std::sort(out.begin(), out.end());
+            return out;
+        }
+
         bool zip_add(mz_zip_archive& zip, const std::string& name, const Bytes& data) {
             return mz_zip_writer_add_mem(&zip, name.c_str(), data.data(), data.size(), MZ_DEFAULT_COMPRESSION);
         }
@@ -606,8 +643,17 @@ namespace blitz::savesync {
             settings.push_back(std::string("settings/") + n);
             add(std::string("settings/") + n, std::move(b));
         }
+        json app_files = json::array();
+        for (const std::string& n : playoff_files(env.app)) {
+            bool ok = false;
+            Bytes b = read_file(env.app / path_of(n), &ok);
+            if (!ok || b.empty()) continue;
+            app_files.push_back(app_prefix + n);
+            add(app_prefix + n, std::move(b));
+        }
         manifest["folders"] = folders;
         manifest["settings"] = settings;
+        if (!app_files.empty()) manifest["app_files"] = app_files;
         manifest["files"] = files;
         std::string m = manifest.dump(1, '\t');
         // BRANDING: the note inside a saves file
@@ -715,6 +761,19 @@ namespace blitz::savesync {
                 if (it == entries.end()) return refuse("This saves file is damaged.", path + " is missing");
                 json j = json::parse((const char*)it->second.data(), (const char*)it->second.data() + it->second.size(), nullptr, false);
                 if (!j.is_object()) return refuse("This saves file is damaged.", path + " isn't a settings file");
+                if (settings_file(env.app, name, nullptr) != it->second) p.settings[name] = std::string(it->second.begin(), it->second.end());
+            }
+        }
+        // App files (Playoffs' brackets): offered with the settings when they differ from ours.
+        if (m.contains("app_files") && m["app_files"].is_array()) {
+            for (const json& s : m["app_files"]) {
+                std::string path = s.is_string() ? s.get<std::string>() : "";
+                std::string name = path.rfind(app_prefix, 0) == 0 ? path.substr(std::strlen(app_prefix)) : "";
+                if (!playoff_name_ok(name)) return refuse("This saves file is damaged.", "app file " + path);
+                auto it = entries.find(path);
+                if (it == entries.end()) return refuse("This saves file is damaged.", path + " is missing");
+                json j = json::parse((const char*)it->second.data(), (const char*)it->second.data() + it->second.size(), nullptr, false);
+                if (!j.is_object()) return refuse("This saves file is damaged.", path + " isn't a bracket");
                 if (settings_file(env.app, name, nullptr) != it->second) p.settings[name] = std::string(it->second.begin(), it->second.end());
             }
         }
@@ -972,7 +1031,10 @@ namespace blitz::savesync {
         if (!fs::exists(st, ec)) return 0;
         int n = 0;
         if (fs::is_regular_file(st / ready_mark, ec)) {
-            for (const char* name : settings_names) {
+            std::vector<std::string> names(std::begin(settings_names), std::end(settings_names));
+            for (const std::string& n : playoff_files(st)) names.push_back(n);  // brackets (staged under settings/playoffs/)
+            for (const std::string& name_s : names) {
+                const char* name = name_s.c_str();
                 bool ok = false;
                 Bytes b = read_file(st / name, &ok);
                 if (!ok) continue;
@@ -999,7 +1061,9 @@ namespace blitz::savesync {
             for (const auto& [path, hash] : files) all += path + "\t" + hash + "\n";
             return blitzsha::sha256_hex(all.data(), all.size());
         }
-        bool counted(const std::string& path) { return path.rfind("saves/", 0) == 0; }  // not settings/
+        bool counted(const std::string& path) {  // not settings/
+            return path.rfind("saves/", 0) == 0 || path.rfind(std::string(app_prefix) + playoffs_dir + "/", 0) == 0;
+        }
     }
 
     std::string saves_fingerprint(const Env& env) {
@@ -1014,6 +1078,13 @@ namespace blitz::savesync {
             std::string prefix = "saves/" + (folder.empty() ? "" : folder + "/");
             for (const auto& [n, b] : advs) files[prefix + "season/" + n] = sha256(b);
             files[prefix + pak_name] = sha256(pak);
+        }
+        if (!files.empty()) {  // as make_bundle: brackets go only with saves
+            for (const std::string& n : playoff_files(env.app)) {
+                bool ok = false;
+                Bytes b = read_file(env.app / path_of(n), &ok);
+                if (ok && !b.empty()) files[app_prefix + n] = sha256(b);
+            }
         }
         return fingerprint_of(files);
     }
@@ -1037,6 +1108,8 @@ namespace blitz::savesync {
         }
         return fingerprint_of(files);
     }
+
+    void set_advanced_label(std::function<std::string(const std::string& pack)> f) { advanced_label() = std::move(f); }
 
     Summary summarize(const std::vector<uint8_t>& data) {
         Summary out;

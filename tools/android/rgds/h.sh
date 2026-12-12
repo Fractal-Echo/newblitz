@@ -1,7 +1,7 @@
 # RG DS bench helpers over USB adb (root shell). Source it from bash: . ./h.sh
 export PATH=/opt/homebrew/bin:$PATH
 SER=b810ac42991369f4
-RG=<repo>/build/rgds
+RG=~/Desktop/Projects/blitz/build/rgds
 P=com.blitzrecomp.newblitz
 F=/sdcard/Android/data/$P/files
 D() { timeout ${T:-40} adb -s $SER "$@"; }
@@ -51,7 +51,7 @@ collect() {
 }
 gshot() {
   D shell "am broadcast -a $P.REMOTE_SHOT -p $P --es name $(basename $RUN)_$1" >/dev/null
-  <repo>/tools/android/remote.sh res $(basename $RUN)_$1 $RUN/$1.jpg >/dev/null 2>&1 && echo "$RUN/$1.jpg" || echo "gshot $1: no picture"
+  ~/Desktop/Projects/blitz/tools/android/remote.sh res $(basename $RUN)_$1 $RUN/$1.jpg >/dev/null 2>&1 && echo "$RUN/$1.jpg" || echo "gshot $1: no picture"
 }
 envfile() {
   if [ -n "$1" ]; then printf '%s\n' $1 > $RG/test_env.txt; D push $RG/test_env.txt $F/test_env.txt >/dev/null; D shell "chown \$(stat -c %U /data/data/$P):ext_data_rw $F/test_env.txt; chmod 660 $F/test_env.txt"

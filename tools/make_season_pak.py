@@ -23,7 +23,7 @@ Not inside: the '27 logos and the credits page (ours; the app carries them), hea
 Any other pak (1.0.6: the Pac-12 and CFL league paks), from its roster pack folder:
     make pak-league ID=pac12 TITLE="Blitz: Pac-12" PACK=packs/pac12 VERSION=2026.11.27
     tools/make_season_pak.py pak --id pac12 --title "Blitz: Pac-12" --version 2026.11.27 --pack packs/pac12 \\
-        [--part <folder>=uniforms] [--summary "..."] [--auto off]
+        [--part <folder>=uniforms] [--summary "..."] [--auto off] [--headshots on]
 writes <out>/<id>-<version>.nbpak and puts its entry into <out>/catalog.json beside the others (the season's stays).
 A league pak holds packs/<id>/ (its art in packs/<id>/files, which only plays while the pack does) and, if it must,
 uniforms/, art/ or announcer/; never rosters/, houston/ or probowl/ (the season's alone).
@@ -204,6 +204,14 @@ def check(data, want_id=None):
             ids = {t.get("id") for t in pack.get("teams", [])}
             if cur.get("format") != "blitz-lineup/1" or not isinstance(cur.get("teams"), dict) or not (set(cur["teams"]) <= ids):
                 raise ValueError(f"{n} isn't a current lineup for {parts[1]}'s teams")
+    for n, body in contents.items():  # a league's photo ids (tools/league_headshots.py)
+        parts = n.split("/")
+        if parts[0] == "packs" and len(parts) == 3 and parts[2] == "headshots.json":
+            h = json.loads(body)
+            ok = h.get("format") == "blitz-headshots/1" and isinstance(h.get("players"), dict) and all(
+                isinstance(v, str) and v.isdigit() and len(v) <= 12 for v in h["players"].values())
+            if not ok:
+                raise ValueError(f"{n} isn't a headshots file (blitz-headshots/1: ESPN athlete ids)")
     if pak_id == PAK_ID and "packs/blitz2026/pack.json" not in contents:
         raise ValueError("the roster pack can't be read")
     return manifest
@@ -299,6 +307,12 @@ def build_other(args):
                 "min_build": args.min_build, "kind": args.kind}
     if args.summary:
         manifest["summary"] = args.summary
+    if args.headshots == "on":
+        # The league's player photos (tools/league_headshots.py: packs/<id>/headshots.json names each player's ESPN athlete id;
+        # the photos load from ESPN, never from the pak). Builds before this key ignore it and the file: Blitz portraits.
+        if f"packs/{args.id}/headshots.json" not in files:
+            raise SystemExit(f"--headshots on needs packs/{args.id}/headshots.json (tools/league_headshots.py)")
+        manifest["headshots"] = True
     data, manifest = make_pak_zip(files, manifest)
     check(data, args.id)
     os.makedirs(args.out, exist_ok=True)
@@ -356,6 +370,8 @@ def main():
     o.add_argument("--part", action="append", help="<folder>=<uniforms|art/files|announcer>: more files")
     o.add_argument("--kind", default="league", help="the catalog's kind (Add-Ons' label), default league")
     o.add_argument("--summary", help="one line for Add-Ons' row")
+    o.add_argument("--headshots", choices=["on", "off"], default="off",
+                   help="on: pak.json's \"headshots\": true, so Pick Your Crew shows the players' ESPN photos (needs packs/<id>/headshots.json)")
     o.add_argument("--min-build", type=int, default=OTHER_MIN_BUILD)
     o.add_argument("--auto", choices=["on", "off"], default="on",
                    help="off: offered in Add-Ons (Get, Check) but never downloaded by itself")

@@ -54,8 +54,12 @@ namespace {
     std::atomic<uint32_t> gfx_frames{0}, play_select_draws{0}, play_select_frame{0};
     // Screens Autopilot's Back to Back finds its way by (autopilot.cpp): the frame each art was last drawn in (0 never).
     // The title's art, the main menu's header (its words "MAIN MENU" are a sprite of their own, named after the text),
-    // and the Controller Pak menu's tabs. A leading '*': the name holds it.
-    constexpr const char* landmarks[] = {"BLITZTIT.WMS", "*MAIN MEN", "CNFBLU1.WMS"};
+    // and the Controller Pak menu's tabs; Controller Select's first controller (Playoffs' way to the kickoff,
+    // playoff_pregame.cpp). A leading '*': the name holds it. The header's name is the start of its text after its font
+    // codes ("10j-256cMAIN ", as BLITZ_WS_LOGALL lists it): "MAIN MEN" no longer fits in it.
+    // Then Season's menu header ("SEASON", or "PLAYOFFS" when a league pak's bracket is the season: the View Bracket
+    // entry, season_bracket_entry.cpp).
+    constexpr const char* landmarks[] = {"BLITZTIT.WMS", "*256cMAIN", "CNFBLU1.WMS", "CONTR1.WMS", "*256cSEASO", "*256cPLAYO"};
     std::atomic<int64_t> landmark_ms[std::size(landmarks)] = {};
     int64_t steady_ms() {
         return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -554,7 +558,7 @@ extern "C" int blitz_sprite_full_width(uint8_t* rdram, int32_t node) {
 
 extern "C" uint32_t blitz_play_select_draws(void) { return play_select_draws.load(); }
 extern "C" int blitz_play_select_on_screen(void) { return play_select_draws.load() != 0 && gfx_frames.load() - play_select_frame.load() < 4; }
-// 0 the title, 1 the main menu, 2 the Controller Pak menu: ms since it was last drawn (a day if never).
+// 0 the title, 1 the main menu, 2 the Controller Pak menu, 3 Controller Select: ms since it was last drawn (a day if never).
 extern "C" int64_t blitz_landmark_age_ms(int which) {
     if (which < 0 || which >= (int)std::size(landmarks)) return 86400000;
     int64_t t = landmark_ms[which].load();

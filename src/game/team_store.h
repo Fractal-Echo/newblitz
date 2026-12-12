@@ -148,6 +148,9 @@ namespace blitz::teamdata {
         void set_art(uint8_t* rdram, int slot, Art a, uint16_t id);
         std::string list_name(uint8_t* rdram, int slot);   // team select's line
         void set_list_name(uint8_t* rdram, int slot, const std::string& s);
+        // The VS screen's helmet for the team in this slot on one side (0 left, 1 right: its own right-facing image), a
+        // file id. Read only by the VS screen; the next menu load writes the store's own back.
+        void set_vs_helmet(uint8_t* rdram, int slot, int side, uint16_t id);
         std::string city(uint8_t* rdram, int slot);
         std::string abbr(uint8_t* rdram, int slot);       // the scoreboard code
         void set_abbr(uint8_t* rdram, int slot, const std::string& s);

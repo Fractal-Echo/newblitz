@@ -23,6 +23,9 @@
 #
 #   tools/release/make_release.sh <version>
 #   RELEASE_SKIP_BUILD=1   package what's built already (after a packaging fix)
+#   RELEASE_NO_TESTER=1    leave out the tester editions (tools/release/make_tester.sh, docs/TESTERS.md): after the
+#                          release is packaged and scanned, the same commit is built with TESTER=1 for Mac, Windows and
+#                          Android into build/release/<version>-tester1/ (rebuilding those three build folders)
 # Logs: build/release/logs/. Nothing is uploaded or published.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -230,7 +233,7 @@ notes = f"""# New Blitz {v}
 
 **Get New Blitz for your computer.** It sets up your phone, handheld, PS5 or an N64/emulator export too: open
 **Blitz Builder** and pick the device; your ROM and setup go with it, so the device starts ready to play. You need your
-own NFL Blitz 2000 (USA) v1.1 cartridge dump: the app asks for it. No game files are included.
+own NFL Blitz 2000 (USA) cartridge dump, v1.0 or v1.1: the app asks for it. No game files are included.
 
 """ + "\n".join(lines) + f"""
 
@@ -254,7 +257,9 @@ EOF
 (cd "$OUT" && shasum -a 256 NewBlitz-* PPSA99961.zip > SHA256SUMS)
 
 say "scan"
-tools/release_scan.sh "$OUT"
+# The downloads only: windows-symbols/ (the .pdb, kept for crash reports, never uploaded) holds build paths by design, and
+# a hit there stopped the script here before the tester editions (1.0.12, 1.1.0).
+tools/release_scan.sh "$OUT"/NewBlitz-* "$OUT"/PPSA99961.zip
 
 say "done: $OUT"
 ls -la "$OUT"
@@ -264,3 +269,11 @@ echo
 echo "To publish (docs/RELEASE.md):"
 echo "  gh release create v$V --repo blitzrecomp/newblitz --title \"New Blitz $V\" --notes-file $OUT/RELEASE_NOTES.md \\"
 echo "    $(cd "$OUT" && ls NewBlitz-* PPSA99961.zip SHA256SUMS | sed "s#^#$OUT/#" | tr '\n' ' ')"
+
+# The tester editions (docs/TESTERS.md): last, because they rebuild the Mac, Windows and Android build folders the release
+# was just packaged from. Their own folder, SHA256SUMS and scan; never part of the release's upload.
+if [ -z "${RELEASE_NO_TESTER:-}" ]; then
+    tools/release/make_tester.sh "$V"
+    echo
+    echo "Tester editions (Discord #testers only, not the GitHub release): build/release/$V-tester1/"
+fi

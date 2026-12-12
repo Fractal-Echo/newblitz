@@ -51,6 +51,11 @@ namespace blitz {
 
 namespace blitz { bool autopilot_driving(); }  // autopilot.cpp
 
+namespace blitz {
+    extern std::atomic<int64_t> playoff_team_select_ms;  // playoff.cpp: team select's last frame with a bracket game locked
+    bool playoff_menu_entry_up();                        // playoff_screen.cpp: the main menu's PLAYOFFS entry shows
+}
+
 namespace {
     using Clock = std::chrono::steady_clock;
     constexpr auto fade = std::chrono::milliseconds(250);
@@ -91,6 +96,14 @@ namespace {
              "Press {MENU} for Settings: rules, players, controllers and more. {BACK} backs out. Hints like this one can be turned off there (General).", 12, 1, Moment::Menus},
             {"side", Moment::Menus, Corner::BottomRight, "Choosing your side",
              "Arcade, then Play. At Controller Select, push {MOVE} left or right to pick a team's side, then {A}.", 14},
+            // Playoffs (playoff_screen.cpp): the main menu's PLAYOFFS entry, while it shows.
+            {"playoffs_menu", Moment::Intro, Corner::BottomRight, "Playoffs",
+             "{CRIGHT} opens the bracket. Play it in Season (PLAYOFFS): pick your team, then each round from the season's "
+             "menu; {CRIGHT} there shows the bracket too.", 12},
+            // Playoffs (playoff.cpp): before "team", when a bracket game is armed (the cursors are locked to its teams).
+            {"playoffs", Moment::TeamSelect, Corner::TopRight, "A playoff game",
+             "The bracket set this game: the cursors stay on its two teams. Push {MOVE} up or down to switch between them "
+             "when you can choose, {A} to pick. {CRIGHT} on the main menu shows the bracket.", 14},
             {"team", Moment::TeamSelect, Corner::TopRight, "Pick your team",
              "Push {MOVE} up or down to choose, {A} to pick. {CLEFT} changes the uniform, {CRIGHT} jumps to a random team, {CDOWN} sets the CPU's difficulty. {NR} makes a Pro Bowl crew of the league's best.", 18},
             {"play", Moment::PlaySelect, Corner::TopRight, "Pick a play",
@@ -129,6 +142,12 @@ namespace {
             return season ? "Drag the stick up or down to choose, tap OK to pick. UNIFORM changes the uniform, RANDOM jumps to a "
                             "random team, DIFFICULTY sets the CPU's. PRO BOWL makes a Pro Bowl crew of the league's best."
                           : "Drag the stick up or down to choose, tap OK to pick. RANDOM jumps to a random team.";
+        if (id == "playoffs_menu")
+            return "Tap PLAYOFFS for the bracket. Play it in Season (PLAYOFFS): pick your team, then each round from the "
+                   "season's menu.";
+        if (id == "playoffs")
+            return "The bracket set this game: the cursors stay on its two teams. Drag the stick up or down to switch between "
+                   "them when you can choose, tap OK to pick. PLAYOFFS on the main menu shows the bracket.";
         if (id == "play") return "Drag the stick to a play and tap PICK. FLIP flips it to the other side; PAGE turns the page.";
         if (id == "offense") return "Hold TURBO to run faster. PASS passes. JUMP jumps, or spins with turbo. TURBO + PASS stiff-arms.";
         if (id == "defense") return "SWITCH switches to the player nearest the ball. TACKLE tackles, or dives with turbo. Hold TURBO to run faster.";
@@ -650,6 +669,8 @@ namespace blitz {
             if ((h.moment != m && h.also != m) || done.count(h.id)) continue;
             if (occurrences[(int)m] < h.nth) continue;
             if (std::string(h.id) == "creator" && !blitz::recorder::available()) continue;
+            if (std::string(h.id) == "playoffs" && now_ms() - blitz::playoff_team_select_ms.load() > 400) continue;
+            if (std::string(h.id) == "playoffs_menu" && !blitz::playoff_menu_entry_up()) continue;
             show(h);
             fprintf(stderr, "[hints] %s\n", h.id);
             return;

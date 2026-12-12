@@ -425,6 +425,7 @@ target_sources(BlitzRecompiled PRIVATE
     ${CMAKE_SOURCE_DIR}/src/game/config.cpp
     ${CMAKE_SOURCE_DIR}/src/game/settings_tabs.cpp
     ${CMAKE_SOURCE_DIR}/src/game/settings_hold.cpp
+    ${CMAKE_SOURCE_DIR}/src/game/player1_notice.cpp
     ${CMAKE_SOURCE_DIR}/src/game/known_roms.cpp
     ${CMAKE_SOURCE_DIR}/src/game/uniform_picker.cpp
     ${CMAKE_SOURCE_DIR}/src/game/receiver_targets.cpp
@@ -469,16 +470,24 @@ target_sources(BlitzRecompiled PRIVATE
     ${CMAKE_SOURCE_DIR}/src/game/opponent_select.cpp
     ${CMAKE_SOURCE_DIR}/src/game/crew.cpp
     ${CMAKE_SOURCE_DIR}/src/game/season_pregame.cpp
+    ${CMAKE_SOURCE_DIR}/src/game/season_coop.cpp
     ${CMAKE_SOURCE_DIR}/src/game/team_select_bar.cpp
     ${CMAKE_SOURCE_DIR}/src/game/roster_room.cpp
     ${CMAKE_SOURCE_DIR}/src/game/mixed_uniforms.cpp
     ${CMAKE_SOURCE_DIR}/src/game/uv_overrides.cpp
     ${CMAKE_SOURCE_DIR}/src/game/tournament.cpp
+    ${CMAKE_SOURCE_DIR}/src/game/playoff.cpp
+    ${CMAKE_SOURCE_DIR}/src/game/playoff_bracket.cpp
+    ${CMAKE_SOURCE_DIR}/src/game/playoff_screen.cpp
+    ${CMAKE_SOURCE_DIR}/src/game/playoff_champion.cpp
+    ${CMAKE_SOURCE_DIR}/src/game/playoff_pregame.cpp
+    ${CMAKE_SOURCE_DIR}/src/game/season_bracket_entry.cpp
     ${CMAKE_SOURCE_DIR}/src/game/adv_mode.cpp
     ${CMAKE_SOURCE_DIR}/src/game/adv_season.cpp
     ${CMAKE_SOURCE_DIR}/src/game/adv_save.cpp
     ${CMAKE_SOURCE_DIR}/src/game/adv_engine.cpp
     ${CMAKE_SOURCE_DIR}/src/game/adv_league.cpp
+    ${CMAKE_SOURCE_DIR}/src/game/adv_playoffs.cpp
     ${CMAKE_SOURCE_DIR}/src/game/season32.cpp
     ${CMAKE_SOURCE_DIR}/src/game/season_settings.cpp
     ${CMAKE_SOURCE_DIR}/src/game/league_select.cpp
@@ -576,6 +585,21 @@ target_include_directories(BlitzRecompiled PRIVATE
 option(BLITZ_SAVE_SYNC_NET "Cloud Sync and Sync over Wi-Fi in Settings → Saves" ON)
 if (BLITZ_SAVE_SYNC_NET)
     target_compile_definitions(BlitzRecompiled PRIVATE BLITZ_SAVE_SYNC_NET=1)
+endif()
+
+# The season server's address, built in as well as in paks/server (the Makefile's pak_server_file), so a copy that
+# lost that file still gets the 2026 Season (season_pak.cpp pak_server). Only where build/pak_server exists: a build
+# from the public source has neither.
+set(BLITZ_PAK_SERVER_FILE ${CMAKE_SOURCE_DIR}/build/pak_server)
+if (EXISTS ${BLITZ_PAK_SERVER_FILE})
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${BLITZ_PAK_SERVER_FILE})
+    file(READ ${BLITZ_PAK_SERVER_FILE} BLITZ_PAK_SERVER_BUILTIN)
+    string(STRIP "${BLITZ_PAK_SERVER_BUILTIN}" BLITZ_PAK_SERVER_BUILTIN)
+    if (BLITZ_PAK_SERVER_BUILTIN MATCHES "^https://[A-Za-z0-9./_-]+$")
+        target_compile_definitions(BlitzRecompiled PRIVATE "BLITZ_PAK_SERVER_BUILTIN=\"${BLITZ_PAK_SERVER_BUILTIN}\"")
+    else()
+        message(WARNING "build/pak_server isn't an https address: no season server built in")
+    endif()
 endif()
 
 # icon_bytes.c: the app icon embedded for the launcher thumbnail.

@@ -13,7 +13,7 @@
 //   - "Play CFL 2026 now?" Yes / Not Now: a league pak just went in (Add-Ons' Add…, Check, the automatic downloads).
 //     Shown on the launcher or over Settings, never over a game; queued until then.
 //   - "CFL 2026 plays Arcade and Tournament": the main menu with a league pack (it used to be a system dialog), with a
-//     button that switches League back to NFL 2026 (then the restart prompt above).
+//     button that switches League back to NFL 2026 (then the restart prompt above). Not for a pak with Playoffs (1.1.0).
 //   - "Standard or Advanced season?": when a new season begins (the game's season record reset). It starts from the
 //     running Season Mode and saves the answer to it; the other mode needs a restart, since a season's saves and team
 //     order follow the mode, so the game restarts for it and the next new season isn't asked again. Not asked mid-season:
@@ -32,6 +32,8 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -52,6 +54,7 @@ namespace blitz {
     extern std::function<void(const std::string&, const std::string&)> league_notice_hook;
     std::string league_title(const std::string& id);
     std::string league_id();
+    std::string active_pack_id();  // content_pack_tp.cpp: the pack the game loaded ("" none)
     std::string league_check_installed(bool now);
     bool original_game();            // adv_mode.cpp
     bool advanced_mode();
@@ -321,11 +324,40 @@ namespace {
 
     // ---- The main menu with a league pack ---------------------------------------------------------------------------
 
+    // The league paks whose main menu note has been shown (Settings → General's hidden "league_notices_seen", ids by
+    // commas): each pak's note shows on its first launch only (team, 1.1.0), never again, whatever its version. Kept on
+    // this device (general.json isn't one of Save Sync's files). UI thread.
+    std::set<std::string> notices_seen() {
+        std::set<std::string> out;
+        std::stringstream ss{std::get<std::string>(recompui::config::get_general_config().get_option_value("league_notices_seen"))};
+        std::string id;
+        while (std::getline(ss, id, ',')) if (!id.empty()) out.insert(id);
+        return out;
+    }
+    // True the first time for `pak` (and records it).
+    bool notice_first_time(const std::string& pak) {
+        std::set<std::string> s = notices_seen();
+        if (!s.insert(pak).second) {
+            fprintf(stderr, "[league] %s's note was shown before: not again\n", pak.c_str());
+            return false;
+        }
+        std::string all;
+        for (const auto& x : s) all += (all.empty() ? "" : ",") + x;
+        recomp::config::Config& g = recompui::config::get_general_config();
+        g.update_option_value("league_notices_seen", all);
+        g.save_config();
+        return true;
+    }
+
     void on_league_menu(const std::string& title, const std::string& modes) {
         Ask a;
         a.key = "league_menu";
         a.header = title;
+        std::string pak = blitz::active_pack_id();
+        if (pak.empty()) pak = title;
+        a.still_wanted = [pak] { return notice_first_time(pak); };
         // BRANDING: the NFL season's name in the league pack's main menu note
+        // (Never for a pak with Playoffs: content_pack_tp.cpp doesn't ask. Its menu reads Arcade or PLAYOFFS; the team, 1.1.0.)
         a.body = title + " plays " + modes + ". To play a Season, switch League to NFL 2026 in Settings → Teams.";
         a.yes = "Switch to NFL 2026";
         a.no = "OK";

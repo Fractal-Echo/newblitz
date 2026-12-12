@@ -260,6 +260,9 @@ namespace blitz::teamdata {
         void set_art(uint8_t* rdram, int slot, Art a, uint16_t id) { MEM_HU(0, g(at(slot) + art_off(a))) = id; }
         std::string list_name(uint8_t* rdram, int slot) { return rd_text(rdram, at(slot) + t_select, 16); }
         void set_list_name(uint8_t* rdram, int slot, const std::string& s) { wr_text(rdram, at(slot) + t_select, s, 16); }
+        void set_vs_helmet(uint8_t* rdram, int slot, int side, uint16_t id) {
+            if (id != 0) MEM_HU(0, g(at(slot) + (side == 0 ? 0x21C : 0x21E))) = id;  // team+ reads the block's two ids
+        }
         std::string city(uint8_t* rdram, int slot) { return rd_text(rdram, at(slot) + t_city, 16); }
         std::string abbr(uint8_t* rdram, int slot) { return rd_text(rdram, at(slot) + t_abbr, 4); }
         void set_abbr(uint8_t* rdram, int slot, const std::string& s) { wr_text(rdram, at(slot) + t_abbr, s, 4); }

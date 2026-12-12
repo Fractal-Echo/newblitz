@@ -51,6 +51,8 @@ namespace blitz {
     uint8_t* monitor_rdram();                  // dev_monitor.cpp
     bool original_game();                      // adv_mode.cpp: Original 1999
     void tsbar_skill_exit(uint8_t* rdram);     // team_select_bar.cpp: the CPU difficulty's log line
+    bool ot_college_now(uint8_t* rdram);       // house_rules.cpp: in a college overtime
+    bool playoff_watch_game(uint8_t* rdram);   // playoff.cpp: this game is a bracket game set to Watch
 }
 extern "C" int blitz_opp_choosing_side(void);  // opponent_select.cpp: the CPU side whose list is open, or -1
 extern "C" int64_t blitz_landmark_age_ms(int which);  // gfx_ext.cpp: 0 the title, 1 the main menu, 2 the Controller Pak menu
@@ -68,6 +70,7 @@ namespace {
     enum Want { Off = 0, On = 1, Loop = 2 };
     std::atomic<int> want{Off};            // the setting, or the live command
     std::atomic<bool> engaged{false};      // the CPU is playing this game's both sides; controllers don't reach the game
+    std::atomic<bool> watching{false};     // ... for this one game only: a Playoffs game set to Watch (playoff.cpp)
     std::atomic<uint32_t> kept_humans{0};  // the bits cleared, put back when it's turned off mid-game
     std::atomic<bool> ask_stop{false};     // Start was pressed: the UI thread asks
     std::atomic<bool> game_over{false};    // the final whistle went: the screens after it are pressed through
@@ -122,7 +125,8 @@ namespace {
         if (!engaged.exchange(true)) {
             int n = ++games;
             fprintf(stderr, "[autopilot] on (%s): the CPU plays both sides (humans were %X), game %d\n", where, h, n);
-            if (n == 1) blitz::post_status("Autopilot: the CPU plays both sides. Start to stop it.");
+            if (watching.load()) blitz::post_status("Playoffs: watching. The CPU plays both sides; Start takes over.");
+            else if (n == 1) blitz::post_status("Autopilot: the CPU plays both sides. Start to stop it.");
         }
     }
 
@@ -383,6 +387,7 @@ namespace blitz {
                 "Stop Autopilot", "Keep Watching",
                 [] {
                     want = Off;
+                    watching = false;
                     games = 0;
                     fprintf(stderr, "[autopilot] stopped (Start)\n");
                     if (engaged.load()) blitz::post_status("Autopilot off: you take over at the next play");
@@ -406,6 +411,7 @@ namespace blitz {
             // The game's back at its title after the final stats: let go (the next game, if any, is Back to Back's).
             if (game_over.load() && (p == 0 || p == 7)) {
                 engaged = false;
+                watching = false;
                 game_over = false;
                 nav_reset();
                 nav_last = t;
@@ -429,7 +435,13 @@ namespace blitz {
 extern "C" {
     // The VS screen, after the codes are cleared (house_rules.cpp): an Arcade game about to start.
     void blitz_autopilot_vs_screen(uint8_t* rdram) {
-        if (want.load() == Off || rd(rdram, phase) == 7) return;
+        if (rd(rdram, phase) == 7) return;
+        // Playoffs → Watch: this one game, whatever the setting.
+        if (want.load() == Off && blitz::playoff_watch_game(rdram)) {
+            watching = true;
+            fprintf(stderr, "[autopilot] Playoffs: watching this game\n");
+        }
+        if (want.load() == Off && !watching.load()) return;
         int mode = rd(rdram, game_mode);
         if (mode != 0) {
             fprintf(stderr, "[autopilot] not in this game (game mode %d: only Arcade)\n", mode);
@@ -448,7 +460,7 @@ extern "C" {
     // The top of each play (checkpoint.cpp).
     void blitz_autopilot_play_top(uint8_t* rdram) {
         if (rd(rdram, phase) != 2) return;
-        int w = want.load();
+        int w = watching.load() ? (int)On : want.load();
         if (!engaged.load() && w != Off && rd(rdram, game_mode) == 0) {
             engage(rdram, "mid-game");
         }
@@ -471,7 +483,7 @@ extern "C" {
         if (!engaged.load() || rd(rdram, humans) != 0) return;
         int a = rd(rdram, level), b = rd(rdram, level + 4);
         bool original = blitz::original_game();
-        int mode = original ? Teams : skill_mode();
+        int mode = original || watching.load() ? Teams : skill_mode();  // a Playoffs Watch: the teams' own, as Simulate's odds
         int l = a, r = b, gap = 0;
         int s0 = 0, s1 = 0;
         for (int q = 0; q < 7; q++) {
@@ -481,7 +493,10 @@ extern "C" {
         if (mode != Teams) {
             int e = (a + b + 1) / 2;  // the teams' average, half up
             l = r = e;
-            if (mode == CatchUp && rd(rdram, no_cpu_assist) == 0 && s0 != s1) {
+            // No catch-up in college overtime (team, 2026-12-12): each period is level by construction, and the rubber
+            // band handed whoever had the 2nd possession the better level, so those overtimes mostly went their way.
+            bool college_ot = blitz::ot_college_now(rdram);
+            if (mode == CatchUp && !college_ot && rd(rdram, no_cpu_assist) == 0 && s0 != s1) {
                 // The game's own one-player catch-up (0x80324C88, the player ahead), the leader in the player's place and
                 // both sides centred on the even level instead of the player's 5 and the CPU's team skill: the gap grows by
                 // half per quarter played (to Q4: x2.5); the leader loses gap/4, the trailer gains (gap+2)/4 up to 11, held
@@ -504,8 +519,9 @@ extern "C" {
         }
         uint32_t key = (uint32_t)mode << 16 | (uint32_t)(l & 0xFF) << 8 | (uint32_t)(r & 0xFF);
         if (skill_logged.exchange(key) != key) {
-            fprintf(stderr, "[autopilot] skill: left %d right %d (mode %s%s; teams' %d %d; score %d-%d, quarter %d, gap %d)\n",
-                    l, r, skill_name(mode), original ? ", Original 1999" : "", a, b, s0, s1, rd(rdram, quarter) + 1, gap);
+            fprintf(stderr, "[autopilot] skill: left %d right %d (mode %s%s%s; teams' %d %d; score %d-%d, quarter %d, gap %d)\n",
+                    l, r, skill_name(mode), original ? ", Original 1999" : "",
+                    mode == CatchUp && blitz::ot_college_now(rdram) ? ", none in college overtime" : "", a, b, s0, s1, rd(rdram, quarter) + 1, gap);
         }
     }
 

@@ -176,6 +176,9 @@ All on the private repo; nothing below is merged into main (= 1.0.7). Check with
   day…) instead of re-rolling games, and put it back afterward (CONFIG saves for real). `MARK save <name>` / `MARK
   load` give before/after comparisons. To reach Pick Your Crew: `press START`, `press A`, `press LEFT:0.6`, then `A`s;
   `KEY` arrows drive app UI. Never run builds or test windows over the owner's running app.
+- **Touch controls on a Mac:** `CXXFLAGS=-DBLITZ_DEV_TOUCH make app-modern APP_MODERN_DIR=build/app_touchdev` (a separate build
+  dir) draws the phone's on-screen buttons on a computer with no controller plugged in, labels and receiver ring by the
+  game's moment (game_moment.cpp). The log prints `[side] offense N, controller 1 plays side M` each time either changes.
 - **BLITZ_DS** (two-screen layouts on a computer): a two-window mode for DS and Controller layouts; see
   docs/BLITZ_DS.md and docs/TALL_VIEW.md. **BLITZ_SOFT_RESTART=1** exercises the phone's restart-in-place path on a
   computer. **BLITZ_HINGE=l,t,r,b** fakes a Duo's hinge.

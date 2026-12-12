@@ -33,11 +33,21 @@
 #include "util/file.h"
 #include <mutex>
 #include "league_rules.h"
+#include "college_ot.h"
+#include "blitz_savestate.h"
+namespace blitz {
+    void post_status(const std::string& msg);     // notices.cpp: a toast
+    void post_status_top(const std::string& msg); // notices.cpp: a toast up by the scoreboard
+}
 #if BLITZ_MODERN
 namespace blitz {
     bool original_game();                         // adv_mode.cpp: Original 1999
     std::string league_id();                      // season_settings.cpp: League's pack id ("" the NFL)
-    void post_status(const std::string& msg);     // notices.cpp: a toast
+}
+#endif
+#if BLITZ_ENGINE_ORIGINAL
+namespace blitz {
+    bool playoffs_only_mode();                    // adv_mode.cpp: a league pak's Season is its bracket (Playoffs)
 }
 #endif
 
@@ -231,7 +241,8 @@ namespace {
         int touchback = 20;    // kickoff touchback spot
         int two_point = 90;    // spot of the try after a touchdown (90 = the opponent's 10)
         bool pat_miss = false; // the free extra point misses about 6% of the time
-        bool one_ot = false;   // after one overtime a tied game ends tied
+        int overtime = blitz::ot::blitz;  // Blitz's (up to 3, then a tie), one then a tie, or college (college_ot.h)
+        bool no_ties = false;  // a playoff game (Playoffs: a league pak's bracket season): never ends tied
         // League Rules only (a league pak's "rules", league_rules.h; build/research/CFL_RULES_PLAN.md). Without them
         // these stay as below and every hook that reads them changes nothing.
         int downs = 4;          // 3: the CFL's three downs (the last down reads as the game's 4th)
@@ -249,6 +260,18 @@ namespace {
         std::vector<std::pair<const char*, int>> options;  // label, value; the first is Blitz's
     };
     const char* not_in_season_note = " Not in Season, like the game's own gameplay codes. Set before a game; it applies from the next one.";
+    // Overtime's choice values (the first is Blitz's), and the rule each one is.
+    constexpr int ot_value_blitz = 3, ot_value_one = 1, ot_value_college = 0;
+    int ot_mode_of(int value) {
+        return value == ot_value_one ? blitz::ot::one : value == ot_value_college ? blitz::ot::college : blitz::ot::blitz;
+    }
+    const char* ot_mode_name(int mode) {
+        return mode == blitz::ot::one ? "one, then a tie" : mode == blitz::ot::college ? "college" : "up to 3";
+    }
+    const char* overtime_note =
+        " Not in Season, except in <b>Playoffs</b> (a league pak's bracket): there the league's overtime applies while League "
+        "Rules is on, and a playoff game never ends tied: with Blitz's or the one-overtime rule, overtimes go on until "
+        "someone leads. Set before a game; it applies from the next one.";
     const std::vector<RealismChoice> realism_choices = {
         // League Rules only (shown while a league pak with rules is the League): first, under the League Rules switch.
         {"downs", "Downs",
@@ -278,8 +301,12 @@ namespace {
          {{"From the 10 (Blitz)", 90}, {"From the 2", 98}, {"From the 3 (CFL)", 97}}},
         {"overtime", "Overtime",
          "Blitz plays up to three full overtimes before a tie. <b>One, then a tie</b>: a game still tied after one "
-         "overtime ends tied, as in the NFL's regular season.",
-         {{"Up to 3 (Blitz)", 3}, {"One, then a tie", 1}}},
+         "overtime ends tied, as in the NFL's regular season. <b>College</b>: today's college rules, no clock and no "
+         "kickoff: each team gets the ball at the other's 25 (the order flips every overtime); a possession ends on a "
+         "score, a turnover or a failed 4th down, and the 2nd team's go-ahead score wins at once. From the 2nd overtime a "
+         "touchdown must go for two; from the 3rd the teams trade two-point plays from the 3 until one scores and the "
+         "other doesn't. Never a tie. App only (an exported cart plays Blitz's overtime).",
+         {{"Up to 3 (Blitz)", ot_value_blitz}, {"One, then a tie", ot_value_one}, {"College", ot_value_college}}},
     };
     constexpr const char* pat_miss_id = "pat_miss";
 
@@ -391,6 +418,11 @@ namespace {
         if (r->touchback) add("kickoff touchback at the " + std::to_string(*r->touchback));
         if (r->interception_touchback) add("interception touchback at the " + std::to_string(*r->interception_touchback));
         if (r->pat_miss) add(*r->pat_miss ? "extra points can miss" : "free extra points");
+        if (r->overtime) {
+            int m = ot_mode_of(*r->overtime);
+            add(m == blitz::ot::college ? std::string("college overtime") : m == blitz::ot::one ? std::string("one overtime, then a tie")
+                                                                                              : std::string("Blitz's overtime"));
+        }
         return out;
 #else
         return {};
@@ -411,8 +443,8 @@ namespace {
                 "<b>" + r->name + "</b>, from the league pak: " + league_rules_summary() + ". They become the Realism "
                 "options below, and you can still change any of them (your changes are kept for this league). Turn "
                 "this off for Blitz's rules and your own Realism; turning it on again starts over from the pak's "
-                "rules. Arcade and Tournament, in this app only (an exported cart plays Blitz's rules). NFL 2026 always "
-                "plays your own Realism.");
+                "rules. Arcade and Tournament, in this app only (an exported cart plays Blitz's rules); in Playoffs only "
+                "the overtime rule applies. NFL 2026 always plays your own Realism.");
         }
 #endif
     }
@@ -450,6 +482,7 @@ namespace {
                 if (r->touchback) realism_set_value(v, "kick_touchback", *r->touchback);
                 if (r->single) realism_set_value(v, "single", *r->single);
                 if (r->pat_miss) v[pat_miss_id] = *r->pat_miss;
+                if (r->overtime) realism_set_value(v, "overtime", *r->overtime);
                 realism_to_config(v);
                 l["rules"] = r->fingerprint;
                 l["values"] = v;
@@ -463,6 +496,16 @@ namespace {
         league_rules_visibility();
     }
 
+    // A Season game in Playoffs only (a league pak's bracket played as a season, docs/PLAYOFF_MODE.md 2.9).
+    bool playoffs_season(bool season) {
+#if BLITZ_ENGINE_ORIGINAL
+        return season && blitz::playoffs_only_mode();
+#else
+        (void)season;
+        return false;
+#endif
+    }
+
     void lock_realism(bool season) {
         if (league_rules_ready) league_rules_sync(false);
         realism = Realism{};
@@ -472,11 +515,21 @@ namespace {
                 if (std::string(ch.id) == "first_down") realism.first_down = v;
                 else if (std::string(ch.id) == "kick_touchback") realism.touchback = v;
                 else if (std::string(ch.id) == "two_point") realism.two_point = v;
-                else if (std::string(ch.id) == "overtime") realism.one_ot = v == 1;
+                else if (std::string(ch.id) == "overtime") realism.overtime = ot_mode_of(v);
                 else if (std::string(ch.id) == "downs") realism.downs = v;
                 else if (std::string(ch.id) == "single") realism.single = v;
             }
             realism.pat_miss = std::get<bool>(config().get_option_value(pat_miss_id));
+        }
+        // Playoffs only: the rest of Realism stays as shipped (Season), but the league's overtime applies while League
+        // Rules is on (the CFP pak's college overtime), and a playoff game never ends tied whatever the rule.
+        const bool playoffs = playoffs_season(season);
+        if (playoffs) {
+            realism.no_ties = true;
+            if (!league_rules_target().empty()) {
+                for (const RealismChoice& ch : realism_choices)
+                    if (std::string(ch.id) == "overtime") realism.overtime = ot_mode_of(realism_value(ch));
+            }
         }
         const blitz::LeagueRules* lr = nullptr;
 #if BLITZ_MODERN
@@ -493,9 +546,10 @@ namespace {
         }
         static std::string logged;
         char line[320];
-        snprintf(line, sizeof(line), "first down %d, kickoff touchback %d, two-point try at %d, extra points %s, overtime %s%s",
+        snprintf(line, sizeof(line), "first down %d, kickoff touchback %d, two-point try at %d, extra points %s, overtime %s%s%s",
                  realism.first_down, realism.touchback, 100 - realism.two_point, realism.pat_miss ? "can miss" : "free",
-                 realism.one_ot ? "one" : "up to 3", season ? " (Season: as shipped)" : "");
+                 ot_mode_name(realism.overtime), realism.no_ties ? ", no ties" : "",
+                 playoffs ? " (Playoffs: as shipped but overtime)" : season ? " (Season: as shipped)" : "");
         std::string full = line;
         if (!realism.league.empty()) {
             snprintf(line, sizeof(line), "; %s: %d downs, single %s (spot %d), interception touchback %d", realism.league.c_str(),
@@ -628,7 +682,7 @@ namespace blitz {
             for (uint32_t i = 0; i < ch.options.size(); i++) {
                 opts.emplace_back(i, std::to_string(ch.options[i].second), ch.options[i].first);
             }
-            c.add_enum_option(ch.id, ch.name, std::string(ch.help) + not_in_season_note, opts, 0u);
+            c.add_enum_option(ch.id, ch.name, std::string(ch.help) + (std::string(ch.id) == "overtime" ? overtime_note : not_in_season_note), opts, 0u);
         }
         add_cpu_rules(c);
         blitz::add_autopilot_option(c);
@@ -783,6 +837,7 @@ namespace blitz {
         int first_down = 30, touchback = 20, two_point = 90;
         bool pat_miss = false, one_ot = false;
         std::string league_left_out;       // "CFL Rules": a league's rules are on in the app, but not on a cart
+        bool college_ot = false;           // Overtime is College: app only, a cart plays Blitz's overtime
     };
     // A stadium for a scoreboard abbreviation: bit 0 known, 1 turf, 2 roof.
     int export_venue(const std::string& abbr_in) {
@@ -831,7 +886,10 @@ namespace blitz {
             if (std::string(ch.id) == "first_down") e.first_down = v;
             else if (std::string(ch.id) == "kick_touchback") e.touchback = v;
             else if (std::string(ch.id) == "two_point") e.two_point = v;
-            else if (std::string(ch.id) == "overtime") e.one_ot = v == 1;
+            else if (std::string(ch.id) == "overtime") {
+                e.one_ot = v == ot_value_one;
+                e.college_ot = v == ot_value_college;
+            }
         }
         e.pat_miss = own.contains(pat_miss_id) && own[pat_miss_id].is_boolean() && own[pat_miss_id].get<bool>();
         return e;
@@ -899,6 +957,8 @@ extern "C" int32_t blitz_rules_last_down(uint8_t* rdram) { return realism.downs 
 namespace blitz {
     int rules_last_down() { return realism.downs == 3 ? 3 : 4; }  // cpu_smart.cpp
 }
+
+static void blitz_ot_play_ended(uint8_t* rdram);  // below: college overtime
 
 // ovl_a 0x80301E0C, where every play-outcome path of the game loop joins (before plays.log): the game
 // has just set down, spot, first-down marker, possession and the next play's kind. Changing them here
@@ -1021,6 +1081,7 @@ extern "C" void blitz_rules_play_ended(uint8_t* rdram) {
         const char* label = r.pat_miss ? "1 PT" : "FREE";
         for (int i = 0; i < 4; i++) MEM_B(i, (gpr)(int32_t)pat_label) = (int8_t)label[i];
     }
+    blitz_ot_play_ended(rdram);  // college overtime: the possession goes on, switches, or ends the period or game
 }
 
 // ovl_a 0x8032CF10: the free extra point's "KICK WAS GOOD!" path (the game's own rare miss jumps to
@@ -1036,9 +1097,295 @@ extern "C" int blitz_pat_missed(uint8_t* rdram) {
     return miss ? 1 : 0;
 }
 
-// ovl_a 0x80302128, end of the 4th quarter or an overtime with nobody ahead: the game plays another
-// overtime unless this was the 3rd (quarter word 6). Nonzero ends the game as a tie now.
-extern "C" int blitz_rules_end_tied_game(uint8_t* rdram, int32_t quarter) {
-    (void)rdram;
-    return realism.one_ot && quarter >= 4 ? 1 : 0;
+// ---- Overtime (college_ot.h; build/research/COLLEGE_OT.md). Same addresses in vanilla, Modern (engine32) and team+. ----
+//   0x802FF684  game init: the game's overtime rule is fixed (blitz_ot_game_init)
+//   0x80302128  a period ends tied: end tied, the game's rule, or another period (blitz_rules_end_tied_game)
+//   0x80303054  ovl_a 80302F80 has just counted the quarter on: kept at 6 past the 3rd overtime (blitz_ot_quarter_step)
+//   0x80302300  a new overtime period, after the coin toss: college places the first possession, no kickoff
+//   0x80301E0C  a play's end (blitz_rules_play_ended): college possessions end, switch, or end the period or game
+//   0x802FFAB0  a free extra point was taken (it skips the join): the same for the try's end
+//   0x80303690  the clock process: college overtime holds the clock, and ends it with the period
+//   0x8032C444  play select's page kind: a forced two-point try shows the offense's own pages (no FREE kick)
+//   0x8033067C  the CPU's go-for-two (cpu_smart.cpp asks blitz::ot_force_two)
+namespace {
+    namespace ot = blitz::ot;
+    constexpr uint32_t gs_clock = 0x802EA428, gs_off_copy = 0x802EA484;
+    constexpr uint32_t page_kind = 0x8033B120;  // play select's pages: 1 the try's (FREE kick in the first slot)
+
+    ot::State ots;  // this game's overtime
+    [[maybe_unused]] const bool ots_registered = blitz::savestate_register_pod("overtime", &ots);
+    ot::State ots_restored;          // from a resumed game's checkpoint (checkpoint.cpp), for the game init after it
+    bool ots_restored_pending = false;
+
+    int32_t total(uint8_t* rdram, int side) {
+        int32_t t = 0;
+        for (int q = 0; q < 7; q++) t += gw(rdram, gs_scores + (uint32_t)(side * 7 + q) * 4);
+        return t;
+    }
+
+    void ot_note(uint8_t* rdram, const std::string& msg) {
+        (void)rdram;
+        fprintf(stderr, "[ot] %s\n", msg.c_str());
+        blitz::post_status_top(msg);  // up by the scoreboard: at the bottom right it covered play slots (the team 12-11)
+    }
+
+    std::string team_name(uint8_t* rdram, int side) {
+        std::string a = side_abbr(rdram, side);
+        return a.empty() ? std::string(side ? "Home" : "Away") : a;
+    }
+
+    std::string score_line(uint8_t* rdram) {
+        return team_name(rdram, 0) + " " + std::to_string(total(rdram, 0)) + ", " + team_name(rdram, 1) + " " +
+               std::to_string(total(rdram, 1));
+    }
+
+    // College: `side` starts a possession (the series from the 25, or a two-point play from the 3).
+    bool ot_test_try = false;  // tests only (live command OTTRY): the next possession starts as a try from the 3
+
+    void ot_place(uint8_t* rdram, int side) {
+        ot::Spot sp = ot::possession_spot(ots, gw(rdram, code_no_first_downs) != 0);
+        if (ot_test_try) {
+            ot_test_try = false;
+            sp = {ot::kind_try, ot::spot_3, -1, 100};
+            fprintf(stderr, "[ot] test: this possession starts as a try from the 3\n");
+        }
+        gw(rdram, gs_off_side) = side;
+        gw(rdram, gs_off_copy) = side;
+        gw(rdram, gs_play_type) = sp.play_type;
+        gw(rdram, gs_los) = sp.los;
+        gw(rdram, gs_down) = sp.down;
+        gw(rdram, gs_first_down) = sp.first_down;
+        ots.side = side;
+        ots.start_pts[0] = total(rdram, 0);
+        ots.start_pts[1] = total(rdram, 1);
+    }
+
+    // College: what a finished play (or a free extra point) means for the possession. Returns true when the other team's
+    // possession was placed; the period's (or game's) end zeroes the clock, so the game's own end-of-quarter code runs.
+    bool ot_after_play(uint8_t* rdram, int play_type, const char* where) {
+        if (!ot::college_on(ots) || ots.poss == 0 || !in_game(rdram)) return false;
+        ot::Play p{(int)gw(rdram, gs_off_side) & 1, play_type, {total(rdram, 0), total(rdram, 1)}};
+        ot::Next n = ot::play_ended(ots, p);
+        if (n == ot::Next::keep) {
+            // The 2nd overtime on: the try after a touchdown is a two-point play from the 3.
+            if (ot::must_go_for_two(ots, play_type)) gw(rdram, gs_los) = ot::spot_3;
+            return false;
+        }
+        fprintf(stderr, "[ot] OT%d possession %d (%s) over at %s: %s; %s\n", ots.period, ots.poss,
+                team_name(rdram, ots.side).c_str(), where, ot::next_name(n), score_line(rdram).c_str());
+        if (n == ot::Next::other_team) {
+            ots.poss = 2;
+            ot_place(rdram, 1 - ots.side);
+            std::string them = team_name(rdram, ots.side);
+            int lead = total(rdram, 1 - ots.side) - total(rdram, ots.side);
+            std::string need = lead > 0 ? "needs " + std::to_string(lead) + " to tie" : lead == 0 ? "a score wins it" : "";
+            ot_note(rdram, (ot::shootout(ots) ? "OVERTIME " + std::to_string(ots.period) + ": " + them + "'s two-point play"
+                                              : "OVERTIME " + std::to_string(ots.period) + ": " + them + " ball at the 25") +
+                               (need.empty() ? std::string() : " (" + need + ")"));
+            return true;
+        }
+        // The period or the game is over: zero the clock (the clock hook ends its process) and make sure no try is due,
+        // so the game's end-of-quarter test (0x80301F70) runs now: someone leads, game over; tied, another period.
+        ots.poss = 0;
+        gw(rdram, gs_clock) = 0;
+        if (gw(rdram, gs_play_type) == ot::kind_try) gw(rdram, gs_play_type) = ot::kind_kickoff;
+        return false;
+    }
 }
+
+namespace blitz {
+    // adv_engine.cpp: Playoffs only's overtime is college (the league's rule, League Rules on), for its simulated games.
+    bool ot_playoff_college() {
+        if (league_rules_target().empty()) return false;
+        for (const RealismChoice& ch : realism_choices)
+            if (std::string(ch.id) == "overtime") return ot_mode_of(realism_value(ch)) == ot::college;
+        return false;
+    }
+    // autopilot.cpp: this game plays college overtime and is in it (the period started, between possessions too).
+    bool ot_college_now(uint8_t* rdram) {
+        return in_game(rdram) && ot::college_on(ots) && ots.period > 0;
+    }
+    // cpu_smart.cpp: the college overtime period while a possession is on (0: none, or not college).
+    int ot_college_period(uint8_t* rdram) {
+        return in_game(rdram) && ot::college_on(ots) && ots.poss > 0 ? ots.period : 0;
+    }
+    // cpu_smart.cpp: the try that's next must be a two-point play (college, the 2nd overtime on).
+    bool ot_force_two(uint8_t* rdram) {
+        return in_game(rdram) && ot::must_go_for_two(ots, gw(rdram, gs_play_type));
+    }
+    // checkpoint.cpp: the overtime with a game's checkpoint, and back from one (version words included).
+    std::vector<int32_t> ot_checkpoint_words() {
+        std::vector<int32_t> w(sizeof(ot::State) / 4);
+        std::memcpy(w.data(), &ots, sizeof(ot::State));
+        return w;
+    }
+    void ot_checkpoint_restore(const std::vector<int32_t>& w) {
+        if (w.size() * 4 != sizeof(ot::State)) return;
+        std::memcpy(&ots_restored, w.data(), sizeof(ot::State));
+        ots_restored_pending = true;
+    }
+}
+
+// Game init (0x802FF684, after a resumed game's checkpoint): this game's overtime, from the rule fixed at the VS screen.
+extern "C" void blitz_ot_game_init(uint8_t* rdram) {
+    ots = ot::State{};
+    ots.mode = realism.overtime;
+    ots.no_ties = realism.no_ties ? 1 : 0;
+    ots.first_down = realism.first_down;
+    int q = gw(rdram, gs_quarter);
+    if (ots_restored_pending) {
+        // A resumed game: the overtime as it was (its rule too, so a changed setting waits for the next game).
+        ots = ots_restored;
+        fprintf(stderr, "[ot] resumed: OT%d, %s, possession %d (side %d)\n", ots.period, ot_mode_name(ots.mode), ots.poss, ots.side);
+    }
+    else if (q >= ot::quarter_ot1) {
+        // A checkpoint from before the overtime block: a timed period as it was saved, numbered by its quarter.
+        ots.period = q - ot::quarter_ot1 + 1;
+        fprintf(stderr, "[ot] resumed in OT%d without its overtime state: this period plays as saved\n", ots.period);
+    }
+    ots_restored_pending = false;
+    if (in_game(rdram) && ots.mode != ot::blitz) fprintf(stderr, "[ot] game start: overtime %s%s\n", ot_mode_name(ots.mode), ots.no_ties ? ", no ties" : "");
+    else if (in_game(rdram) && ots.no_ties) fprintf(stderr, "[ot] game start: overtime up to 3, no ties (playoffs)\n");
+}
+
+// ovl_a 0x80302128, end of the 4th quarter or an overtime with nobody ahead: the game plays another overtime unless this
+// was the 3rd (quarter word 6). 1 ends the game as a tie now, -1 plays another period whatever the quarter, 0 the game's way.
+extern "C" int blitz_rules_end_tied_game(uint8_t* rdram, int32_t quarter) {
+    if (gw(rdram, gs_phase) != 2 && gw(rdram, gs_phase) != 3) {  // 0 the title and attract demo, 4 leaving
+        if (quarter >= ot::quarter_ot1 - 1)
+            fprintf(stderr, "[ot] a tied period's end (quarter %d) with the game in phase %d: the game's own rule\n", quarter, (int)gw(rdram, gs_phase));
+        return 0;
+    }
+    int d = ot::tied_period_end(ots, quarter);
+    if (d < 0 && quarter >= ot::quarter_last) ots.clamp = 1;  // the next period is counted to 7: keep it at 6
+    if (quarter >= ot::quarter_ot1 || d != 0)
+        fprintf(stderr, "[ot] period %d (quarter %d) ends tied (%s): %s\n", ots.period, quarter, score_line(rdram).c_str(),
+                d > 0 ? "the game ends tied" : d < 0 ? "another overtime" : quarter >= ot::quarter_last ? "the game ends tied (Blitz's 3)" : "another overtime");
+    return d;
+}
+
+// ovl_a 80302F80 just after `quarter += 1` (0x80303054): past the 3rd overtime the word stays 6.
+extern "C" void blitz_ot_quarter_step(uint8_t* rdram) {
+    if (!ots.clamp) return;
+    ots.clamp = 0;
+    if (gw(rdram, gs_quarter) > ot::quarter_last) gw(rdram, gs_quarter) = ot::quarter_last;
+}
+
+// ovl_a 0x80302300 (the game loop, L_803022F0): a new overtime period after the coin toss (v0 = the side that would kick
+// off), before `play_type = kickoff`; also the game-over path (phase 4). Nonzero: skip that store (college placed a play).
+extern "C" int blitz_ot_period_start(uint8_t* rdram, recomp_context* ctx) {
+    if (!in_game(rdram)) return 0;
+    ots.period++;
+    const int q = gw(rdram, gs_quarter);
+    if (q > ot::quarter_last) gw(rdram, gs_quarter) = ot::quarter_last;  // never past 6 (the clamp hook should have done it)
+    if (!ot::college_on(ots)) {
+        fprintf(stderr, "[ot] OT%d (quarter %d): Blitz's overtime, kickoff%s; %s\n", ots.period, q, ots.no_ties ? ", no ties" : "",
+                score_line(rdram).c_str());
+        if (ots.period >= 4) ot_note(rdram, "OVERTIME " + std::to_string(ots.period) + ": no ties in the playoffs");
+        return 0;
+    }
+    int coin = (int)ctx->r2 & 1;
+    int first = ot::first_side(ots, coin);
+    ots.first = first;
+    ots.poss = 1;
+    ot_place(rdram, first);
+    // Hold the clock where the new period's clock process put it (its full length), ticks above zero so a held
+    // clock never rolls a second (time of possession counts seconds as they roll).
+    int32_t t = gw(rdram, gs_clock);
+    ots.frozen = (t & ~0xFF) != 0 ? (t & ~0xFF) | 0x10 : 0x00030010;
+    std::string who = team_name(rdram, first);
+    std::string msg = "OVERTIME " + std::to_string(ots.period) + ": ";
+    if (ot::shootout(ots)) msg += "two-point plays from the 3. " + who + " first";
+    else if (ots.period == 2) msg += who + " ball at the 25. A touchdown must go for two";
+    else msg += "college rules, no clock. " + who + " ball at the 25";
+    fprintf(stderr, "[ot] OT%d (quarter %d) starts: coin %d, %s first%s; %s\n", ots.period, gw(rdram, gs_quarter), coin, who.c_str(),
+            ot::shootout(ots) ? " (two-point plays)" : "", score_line(rdram).c_str());
+    ot_note(rdram, msg);
+    return 1;
+}
+
+extern "C" void func_80278088(uint8_t* rdram, recomp_context* ctx);       // deletes sprites by group (a0, mask a1)
+extern "C" void func_80275058(uint8_t* rdram, recomp_context* ctx);       // kills processes by id (a0, mask a1)
+extern "C" void ovl_a_func_80332B4C(uint8_t* rdram, recomp_context* ctx);
+extern "C" void func_80275FC0(uint8_t* rdram, recomp_context* ctx);       // the dispatcher's texture sweep (each tick)
+
+// ovl_a 0x802FFAB0: the offense took the free extra point (play select scored it, or missed it); the game is about to
+// set up the kickoff, or go to its end-of-quarter test if the clock is out. Nonzero: the other team's possession is placed,
+// so the game loop goes straight to the next play (L_80302304). Play select left its backdrop up behind "KICK WAS GOOD!"
+// for the kickoff, whose setup clears it (0x803000D4: sprite groups 0x800-0x80F, processes 0xF10-0xF1F, then
+// 80332B4C). College overtime has no kickoff: when the other team's possession is placed here, the same three calls
+// run before the loop goes round to play select again; without them the next play select's backdrop (200 KB) doesn't
+// fit and the game stops with "Out of Memory" (Arcade test 2026-12-11).
+extern "C" int blitz_ot_free_try(uint8_t* rdram, recomp_context* ctx) {
+    if (!ot_after_play(rdram, ot::kind_kickoff, "the free extra point")) return 0;
+    gpr saved[5] = {ctx->r2, ctx->r4, ctx->r5, ctx->r6, ctx->r7};
+    ctx->r4 = 0x800;
+    ctx->r5 = -0x10;
+    func_80278088(rdram, ctx);
+    ctx->r4 = 0xF10;
+    ctx->r5 = -0x10;
+    func_80275058(rdram, ctx);
+    ovl_a_func_80332B4C(rdram, ctx);
+    // Released textures go at the dispatcher's sweep two ticks later (a count of 0 turns -1, then the block is freed), and
+    // play select is next in this same tick: two sweeps now. The backdrop's block is loaded again straight away (the same
+    // picture), so a frame still being drawn from it sees the same thing.
+    func_80275FC0(rdram, ctx);
+    func_80275FC0(rdram, ctx);
+    ctx->r2 = saved[0]; ctx->r4 = saved[1]; ctx->r5 = saved[2]; ctx->r6 = saved[3]; ctx->r7 = saved[4];
+    return 1;
+}
+
+// The clock process's loop head (0x80303690, after checkpoint.cpp's): college overtime has no clock. The process keeps
+// the clock in s0 and stores it each tick it runs; holding s0 keeps the display at the period's length. A zeroed clock
+// (the period or game over, ot_after_play) ends the process.
+extern "C" void blitz_ot_clock(uint8_t* rdram, recomp_context* ctx) {
+    if (!ot::college_on(ots) || ots.period == 0) return;
+    if (gw(rdram, gs_clock) == 0) ctx->r16 = 0;
+    else if (ots.frozen != 0) ctx->r16 = (gpr)ots.frozen;
+}
+
+// Play select (0x8032C444), after it picked the pages' kind: a try that must be a two-point play shows the offense's
+// own pages instead of the try's (whose first slot is the FREE kick).
+// Play select's free extra point box (0x8032CF60, 0x8032CF90): "KICK WAS GOOD!" (or NO GOOD), then "TEAM n" (the side
+// that would receive) and "GET READY FOR KICKOFF". College overtime has no kickoff: the 1st possession's kick says the
+// other team's ball is at the 25 ("TEAM 2 / BALL AT THE 25"); the 2nd's says the period is over ("END OF / OVERTIME 1").
+// Returns the string to draw (a0), the game's own outside college overtime.
+extern "C" int32_t blitz_ot_kick_text(uint8_t* rdram, int32_t text, int line) {
+    if (!ot::college_on(ots) || ots.poss == 0 || !in_game(rdram)) return text;
+    std::string body;
+    if (ots.poss == 1) {
+        if (line == 1) return text;  // TEAM n: the other team
+        body = "BALL AT THE 25";
+    } else {
+        body = line == 1 ? std::string("END OF") : "OVERTIME " + std::to_string(ots.period);
+    }
+    const std::string s = std::string("\x1b%dj\x1b%dc") + body;  // the game's own font and centring codes
+    const uint32_t at = line == 1 ? 0x80404200u : 0x80404240u;     // free RDRAM after playoff.cpp's line (0x80404180)
+    for (size_t i = 0; i <= s.size(); i++) MEM_B(i, (gpr)(int32_t)at) = (int8_t)s[i];
+    return (int32_t)at;
+}
+
+extern "C" void blitz_ot_try_page(uint8_t* rdram) {
+    if (gw(rdram, page_kind) != 1 || !blitz::ot_force_two(rdram)) return;
+    gw(rdram, page_kind) = 0;
+    // The first slot's "FREE" label is drawn for any try: blank it (the next play's end writes it back).
+    for (int i = 0; i < 4; i++) MEM_B(i, (gpr)(int32_t)pat_label) = (int8_t)' ';
+    fprintf(stderr, "[ot] OT%d: two-point try, no FREE kick on the play pages\n", ots.period);
+}
+
+// Tests only (live command "OTPERIOD 2", dev_input.cpp): the overtime periods already played, so the next tied
+// period's end starts period n + 1 (with CLOCK and POKE32 for the quarter word: OT3's shootout without three overtimes).
+extern "C" void blitz_ot_test_period(int n) {
+    ots.period = n;
+    ots.poss = 0;
+    fprintf(stderr, "[ot] test: %d overtime periods played\n", n);
+}
+
+// Tests only (live command "OTTRY"): the next college possession starts as a try from the 3, so the 1st overtime's
+// extra point (FREE kick or two) can be tried without scoring a touchdown first.
+extern "C" void blitz_ot_test_try(void) {
+    ot_test_try = true;
+    fprintf(stderr, "[ot] test: the next possession starts as a try\n");
+}
+
+static void blitz_ot_play_ended(uint8_t* rdram) { ot_after_play(rdram, gw(rdram, gs_play_type), "a play's end"); }

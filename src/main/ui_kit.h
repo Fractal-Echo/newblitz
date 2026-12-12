@@ -34,6 +34,7 @@ namespace blitz::ui {
         bool corners = false;               // chrome corner brackets outside the corners
         bool corners_tl_br = false;         // only the top-left and bottom-right ones (toasts)
         float corner_size = 20.0f;
+        float corner_out = -5.0f;           // how far the corner brackets stick out past the frame's edge (design px)
         bool absolute = false;              // the box is absolutely positioned (else it's made relative)
     };
     // Turns `box` (sized by the caller) into a framed panel: decorations behind, and returns the element

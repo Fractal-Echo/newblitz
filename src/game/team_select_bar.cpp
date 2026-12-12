@@ -1,9 +1,12 @@
 // Team Select Bar (Settings → Rules → Team Select Bar, on by default; Modern, not Original 1999): a prompt bar along the
 // bottom of team select, in the Settings hint row's look (a glyph, then caps), naming what the face buttons do there:
 //
-//   △ CHANGE UNIFORM      the Uniform Picker (uniform_picker.cpp; N64 C-left), shown while that rule is on
+//   △ CHANGE UNIFORM      the Uniform Picker (uniform_picker.cpp; N64 C-left), shown while that rule is on. Not at a
+//                         Season's team select where its pre-game screen has the uniforms (season_team_pick): that
+//                         team select only picks the team for the whole season, and each game's are picked before it
 //   ○ RANDOM TEAM         N64 C-right: the choosing side's cursor jumps to a random other team, as a scroll there would
-//                         (the QB re-dresses, the logo, list and bars redraw); ✕ still picks it
+//                         (the QB re-dresses, the logo, list and bars redraw); ✕ still picks it. Season too: a random
+//                         team for the season
 //   R1 CHANGE DIFFICULTY  N64 C-down, in a 1-player game against the CPU (Arcade, Tournament): a small popup for this
 //                         team select's CPU skill. TEAM'S (the CPU team's own skill, the default), EVEN (the CPU plays at
 //                         your team's skill) or a level 3-11. The bar then reads DIFFICULTY: EVEN (or TEAM'S, or 8).
@@ -46,6 +49,7 @@
 #include "ultramodern/ultramodern.hpp"
 #include "blitz_savestate.h"
 #include "team_store.h"
+#include "playoff.h"
 #include "../main/ui_kit.h"
 
 extern "C" {
@@ -63,10 +67,12 @@ extern "C" {
 namespace blitz {
     bool original_game();                                   // adv_mode.cpp: Original 1999
     bool get_input(int controller_num, uint16_t* buttons, float* x, float* y);  // dev_input.cpp
+    void inject_press(int port, uint16_t buttons, int ms);
     void post_status(const std::string& msg);               // notices.cpp: a toast
-    bool uniform_picker_on();                               // uniform_picker.cpp
+    bool uniform_picker_listening();                        // uniform_picker.cpp: on, and this team select has it
     std::string hint_token_glyph(const std::string& token, bool& glyph, bool& small);  // hints.cpp
     uint8_t* monitor_rdram();                               // dev_monitor.cpp
+    extern std::atomic<int64_t> playoff_team_select_ms;     // playoff.cpp: team select's last frame with a game locked
 }
 
 namespace {
@@ -190,6 +196,44 @@ namespace {
     }
 
     const char* side_name(int s) { return s == 0 ? "left" : "right"; }
+
+    // Playoffs (playoff.cpp): with a bracket game armed, a side still choosing is put on its team a few frames in (once
+    // the QB model is set up, as Choose CPU Opponent's start does) and can't leave the game's two (engine32.cpp's move
+    // hook steps between them), so the screen never shows a pick that gets replaced. Whatever the bar's setting.
+    // A game set on the pre-game screen (playoff_pregame.cpp) confirms itself: A for each side still choosing, on its own
+    // controller (the player's for Choose CPU Opponent's list), once its cursor is on its team.
+    int playoff_frames[2] = {0, 0};
+    int64_t playoff_confirm_ms[2] = {0, 0};
+    void playoff_frame(uint8_t* rdram, recomp_context* ctx, int side) {
+        int opp = blitz_opp_choosing_side();
+        bool choosing = MEM_W(0, guest(chosen + 4 * (uint32_t)side)) == -1 || side == opp;
+        if (!choosing) {
+            playoff_frames[side] = 0;
+            return;
+        }
+        int ok[2];
+        int n = blitz::playoffs::allowed(rdram, side, ok);
+        if (n == 0) return;
+        blitz::playoff_team_select_ms = now_ms();
+        if (++playoff_frames[side] < 4) return;
+        int team = (int32_t)ctx->r22;
+        if (MEM_W(0, guest(busy)) != 0) return;
+        if (team != ok[0] && !(n == 2 && team == ok[1])) {
+            jump(rdram, ctx, side, ok[0]);
+            fprintf(stderr, "[playoff] team select: %s side on %s (locked%s)\n", side_name(side),
+                    blitz::teamdata::live::abbr(rdram, ok[0]).c_str(), n == 2 ? ", or the other team" : "");
+            return;
+        }
+        if (playoff_frames[side] < 12 || !blitz::playoffs::auto_confirm(rdram)) return;
+        int64_t t = now_ms();
+        if (t - playoff_confirm_ms[side] < 2000) return;  // the confirm flash takes a moment before the pick is in
+        int pad = pad_in_slot(rdram, side == opp ? blitz_opp_choosing_port() : (int32_t)ctx->r23);
+        if (pad < 0 || pad > 3) return;
+        playoff_confirm_ms[side] = t;
+        blitz::inject_press(pad, 0x8000, 100);  // N64 A
+        fprintf(stderr, "[playoff] team select: %s side picks %s itself (pad %d)\n", side_name(side),
+                blitz::teamdata::live::abbr(rdram, team).c_str(), pad + 1);
+    }
 }
 
 namespace blitz {
@@ -198,6 +242,7 @@ namespace blitz {
         st = State{};
         held[0] = held[1] = 0;
         pending_random[0] = pending_random[1] = -1;
+        playoff_frames[0] = playoff_frames[1] = 0;
         cursor[0] = cursor[1] = -1;
         popup_request = -1;
     }
@@ -206,6 +251,7 @@ namespace blitz {
     // r22 the cursor. Before the uniform picker reads the cursor, so a jump is the team it sees.
     void tsbar_frame(uint8_t* rdram, recomp_context* ctx) {
         int side = (int32_t)ctx->r21;
+        if (side >= 0 && side <= 1) playoff_frame(rdram, ctx, side);
         if (side < 0 || side > 1 || !setting()) return;
         listening_ms = now_ms();
         int mode = MEM_W(0, guest(game_mode));
@@ -233,7 +279,8 @@ namespace blitz {
         bool difficulty_press = (b & C_DOWN) && !(held[side] & C_DOWN);
         held[side] = b;
 
-        if (random_press && team >= 0) pending_random[side] = random_team(rdram, side, team);
+        int locked[2];
+        if (random_press && team >= 0 && blitz::playoffs::allowed(rdram, side, locked) == 0) pending_random[side] = random_team(rdram, side, team);
         if (pending_random[side] >= 0 && MEM_W(0, guest(busy)) == 0) {  // not over a re-dress still under way
             int to = pending_random[side];
             pending_random[side] = -1;
@@ -414,7 +461,7 @@ namespace {
 
     std::vector<Item> bar_items() {
         std::vector<Item> out;
-        if (blitz::uniform_picker_on()) out.push_back({"CLEFT", "Change Uniform"});
+        if (blitz::uniform_picker_listening()) out.push_back({"CLEFT", "Change Uniform"});
         out.push_back({"CRIGHT", "Random Team"});
         if (difficulty_built && cpu_side.load() >= 0 && !season.load()) {
             out.push_back({"CDOWN", st.picked ? "Difficulty: " + mode_word() : std::string("Change Difficulty")});

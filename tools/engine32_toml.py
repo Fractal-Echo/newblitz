@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HOOKS = [
-    ("ovl_b_func_802F90B8", 0x802F9B74, "ctx->r22 = blitz_v32_moved(rdram, (int32_t)ctx->r21, (int32_t)(int16_t)ctx->r22);"),
+    ("ovl_b_func_802F90B8", 0x802F9B74, "ctx->r22 = blitz_v32_moved(rdram, (int32_t)ctx->r21, (int32_t)(int16_t)ctx->r22, MEM_W(0x4C, ctx->r29));"),
     ("ovl_b_func_802FA080", 0x802FA3C4, "ctx->r19 = blitz_v32_row(rdram, (int32_t)(int16_t)ctx->r19 + 1, -1);"),
     ("ovl_b_func_802FA080", 0x802FA4F8, "ctx->r19 = blitz_v32_row(rdram, (int32_t)(int16_t)ctx->r19 - 1, 1);"),
     # The row it draws: the game then wraps s3 >= 31 to 0 (s1, 0x802FA504), which drew Houston (31) as Arizona.
@@ -32,9 +32,22 @@ HOOKS = [
     # sequence's New Features screen (engine32.cpp).
     ("ovl_b_func_802F0614", 0x802F0650, "ctx->r4 = blitz_e32_screen_image((int32_t)ctx->r4);"),
     ("ovl_b_func_802F02C4", 0x802F02C4, "blitz_e32_credits(rdram, ctx);"),
+    # The attract sequence's PLAYERS INC / nflplayers.com screen is the NFL's: a league pak skips it.
+    ("ovl_b_func_802F0614", 0x802F0614, "if (blitz_e32_skip_licensed_screen()) return;"),
     # Season → PLAY WEEK → PLAY (main func_802636AC, the dialog's handler, before its frame): the pre-game screen
     # (season_pregame.cpp) first. True: the handler ends at once and the dialog is back on PLAY / SIMULATE.
     ("func_802636AC", 0x802636AC, "if (blitz_season_pregame(rdram, ctx)) return;"),
+    # Co-op Season (Settings → Season → Co-op Season; season_coop.cpp, docs/COOP_SEASON.md). The match's setup (main
+    # func_8026376C): the game's Controller Select before it swaps the player's controller into slot 0 (0x802637AC),
+    # and its result put back after it wrote the human bits (1, 0x802637D4), before the VS screen (0x802637E0).
+    ("func_8026376C", 0x802637E0, "blitz_season_coop(rdram, ctx);"),
+    ("func_8026376C", 0x802637AC, "blitz_season_cs(rdram, ctx);"),
+    # Controller Select's icon process, a right move: held at the middle, so the CPU's side stays closed.
+    ("func_80265BBC", 0x80266094, "blitz_season_cs_move(rdram, ctx);"),
+    # START to join in during a Season game: Season's two checks (v0 == 3, Season's player count), where the START
+    # handlers are set (Season gives the players who aren't playing a do-nothing one) and in the join handler itself.
+    ("func_80249840", 0x80249928, "blitz_season_join(rdram, ctx);"),
+    ("func_802496DC", 0x802497CC, "blitz_season_join(rdram, ctx);"),
 ]
 # Plain instruction changes: (function, address, the game's word, ours).
 WORDS = [

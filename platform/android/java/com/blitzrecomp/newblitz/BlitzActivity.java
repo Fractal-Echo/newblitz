@@ -2384,6 +2384,42 @@ public class BlitzActivity extends SDLActivity {
         }
     }
 
+    /**
+     * The champion screen's Share: the system's share sheet with a PNG (copied into the cache folder, which BlitzFiles
+     * serves as a content:// address the chosen app may read) and a line of text.
+     */
+    public static void shareImage(final String path, final String text) {
+        final BlitzActivity a = current;
+        if (a == null) return;
+        try {
+            File src = new File(path);
+            File dst = new File(a.getCacheDir(), "champions.png");
+            try (java.io.InputStream in = new java.io.FileInputStream(src); java.io.OutputStream out = new java.io.FileOutputStream(dst)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            final android.net.Uri uri = android.net.Uri.parse("content://" + a.getPackageName() + ".files/champions.png");
+            final Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("image/png");
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.putExtra(Intent.EXTRA_TEXT, text);
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            send.setClipData(android.content.ClipData.newRawUri("champions", uri));
+            a.runOnUiThread(() -> {
+                try {
+                    a.startActivity(Intent.createChooser(send, null));
+                } catch (Exception e) {
+                    Log.w(TAG, "shareImage: " + e);
+                    android.widget.Toast.makeText(a, "Nothing to share with", android.widget.Toast.LENGTH_LONG).show();
+                }
+            });
+            report("[champion] share sheet asked: " + path);
+        } catch (Exception e) {
+            Log.w(TAG, "shareImage " + path + ": " + e);
+        }
+    }
+
     /** Settings → Send Logs: up to the developer. No share sheet: without a touch screen, nothing can close it and the game is stuck behind it. */
     public static void sendLogs(final String path) {
         final BlitzActivity a = current;

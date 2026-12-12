@@ -67,6 +67,9 @@ namespace blitz {
     bool pak_busy();  // controller_pak.cpp: the game is writing the pak right now
     uint64_t pak_change_count();                                   // controller_pak.cpp: one per Save
     bool pak_folder_open(const std::filesystem::path& folder);     // controller_pak.cpp
+#if BLITZ_MODERN
+    std::string league_playoffs_label(const std::string& id);     // season_settings.cpp: "Playoffs (CFP 2026)", or ""
+#endif
 }
 
 namespace {
@@ -169,6 +172,10 @@ namespace {
         e.version = BLITZ_VERSION;
         e.build = BLITZ_BUILD;
         e.platform = blitz::platform::name;
+#if BLITZ_MODERN
+        static std::once_flag labels;  // a league pak's bracket seasons: "Playoffs (CFP 2026)", not "Advanced (cfp)"
+        std::call_once(labels, [] { ss::set_advanced_label([](const std::string& id) { return blitz::league_playoffs_label(id); }); });
+#endif
         e.pack_installed = [](const std::string& id) {
             std::error_code ec;
             if (fs::is_regular_file(recomp::get_config_path() / "packs" / id / "pack.json", ec)) return true;

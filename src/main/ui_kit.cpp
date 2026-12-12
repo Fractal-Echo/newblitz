@@ -111,7 +111,7 @@ namespace blitz::ui {
             }
         }
         if (o.corners || o.corners_tl_br) {
-            float c = px(o.corner_size), out = px(-5.0f);
+            float c = px(o.corner_size), out = px(o.corner_out);
             fill(ctx, box, "chrome_corner_tl", out, out, none, none, c, c);
             if (!o.corners_tl_br) fill(ctx, box, "chrome_corner_tr", none, out, out, none, c, c);
             if (!o.corners_tl_br) fill(ctx, box, "chrome_corner_bl", out, none, none, out, c, c);

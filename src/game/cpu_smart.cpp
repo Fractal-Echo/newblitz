@@ -7,6 +7,14 @@
 // The conversion after a touchdown is decided by 8033067C (go for two: 1). Same code and addresses in
 // vanilla and team+. Research and the full decision tree: build/analysis/cpu_logic.md.
 //
+// A game with no human on either side (Autopilot) never reached 8033067C: play select (ovl_a 8032B330) takes a
+// shortcut at 0x8032B7B4 when neither side has a human to pick (the attract demo's way), calling 803300E8 for both
+// sides and leaving at once. 803300E8 turns a conversion (play kind 4) into a NORMAL call (0x803301C4), so every
+// try was a two-point play, and the free kick's code (its "KICK WAS GOOD!" box and point, 0x8032CD60 on) lies
+// past the shortcut too. Now a conversion with no human on the offense goes on through play select's full path
+// (blitz_cpu_conversion_select), as with a human on the other side: 8033067C answers at 0x8032CB4C, and a kick
+// is taken as the game takes the CPU's kick against a human.
+//
 // Smarter Play Calling (off: every hook below returns without changing anything), CPU sides only:
 //  - End of a half: with 13 s or less left in the 2nd or 4th quarter (or overtime) and a field goal in
 //    range, kick it (in the 4th and overtime only when it ties or takes the lead, or the CPU leads).
@@ -33,6 +41,8 @@
 
 namespace blitz {
     int rules_last_down();  // house_rules.cpp: 4, or 3 with a league's 3 downs
+    bool ot_force_two(uint8_t* rdram);  // house_rules.cpp: college overtime's two-point tries
+    int ot_college_period(uint8_t* rdram);  // ... the college overtime period with a possession on (0: none)
 }
 
 namespace {
@@ -48,6 +58,7 @@ namespace {
     constexpr uint32_t marker = 0x802EA49C;    // first-down marker (100 = goal to go)
     constexpr uint32_t play_kind = 0x802EA508; // 4 = conversion try
     constexpr uint32_t humans = 0x802EA418;    // controllers in the game, by port
+    constexpr uint32_t phase = 0x802EA420;     // 2: a game (0 the title and attract demo)
     constexpr uint32_t four_player = 0x80283BE8;  // ports 0-1 side 0, 2-3 side 1 (else port n = side n)
     constexpr uint32_t rand_seed = 0x8005BAF0; // boot rand()'s LCG state
     constexpr uint32_t smart_cpu_code = 0x80282EB0;  // "SMART CPU OPPONENT" (3-1-4 Down)
@@ -142,6 +153,22 @@ extern "C" {
     // ovl_a 0x80330300: the offense's call is in s1 (r17), the side in s2 (r18).
     void blitz_cpu_offense_call(uint8_t* rdram, recomp_context* ctx) {
         int side = (int32_t)ctx->r18;
+        // College overtime (whatever Smarter Play Calling says): nobody punts, and a field goal only when it ties or
+        // leads (behind by more than 3 it goes for it).
+        if (blitz::ot_college_period(rdram) > 0 && rd(rdram, play_kind) != 4 && rd(rdram, offense) == side &&
+            !side_has_human(rdram, side)) {
+            Situation s = situation(rdram, side);
+            int call = (int32_t)ctx->r17, was = call;
+            bool fg_helps = s.deficit <= 3;
+            if (call == 0) call = s.in_range() && fg_helps ? 1 : 2;
+            else if (call == 1 && !fg_helps) call = 2;
+            if (call != was) {
+                ctx->r17 = (gpr)call;
+                fprintf(stderr, "[cpu] overtime, down %d, %d to go at %d, %+d: %s instead of %s\n", s.down, s.togo, s.spot,
+                        -s.deficit, call_name(call), call_name(was));
+            }
+            return;
+        }
         if (!smart_offense(rdram, side)) return;
         Situation s = situation(rdram, side);
         int call = (int32_t)ctx->r17, was = call;
@@ -189,6 +216,17 @@ extern "C" {
 
     // ovl_a 8033067C (side) entry: 1 = go for two. Returns 1 when it has answered in v0 (r2).
     int blitz_cpu_go_for_two(uint8_t* rdram, recomp_context* ctx) {
+        if (blitz::ot_force_two(rdram)) {  // college overtime, the 2nd on: no kick (whatever Smarter Play Calling says)
+            ctx->r2 = 1;
+            fprintf(stderr, "[cpu] conversion in overtime: two-point try (college rule)\n");
+            return 1;
+        }
+        if (blitz::ot_college_period(rdram) > 0) {  // college overtime's 1st: kick, unless only two ties it
+            Situation s = situation(rdram, (int32_t)ctx->r4);
+            ctx->r2 = s.deficit == 2 ? 1 : 0;
+            fprintf(stderr, "[cpu] conversion in overtime 1, %+d: %s\n", -s.deficit, ctx->r2 ? "go for two" : "kick");
+            return 1;
+        }
         if (!option("smart_calls")) return 0;
         int side = (int32_t)ctx->r4;
         Situation s = situation(rdram, side);
@@ -206,5 +244,25 @@ extern "C" {
         ctx->r2 = go ? 1 : 0;
         fprintf(stderr, "[cpu] conversion, Q%d, %+d: %s\n", s.quarter + 1, -s.deficit, go ? "go for two" : "kick");
         return 1;
+    }
+}
+
+extern "C" {
+    // ovl_a 0x8032B7B4: play select's shortcut for a play with no human to pick on either side. Nonzero: a
+    // conversion in a game, its offense the CPU's, takes the full path instead (0x8032B7E8), where 8033067C
+    // decides between the free kick and a two-point try.
+    int blitz_cpu_conversion_select(uint8_t* rdram) {
+        if (rd(rdram, play_kind) != 4 || rd(rdram, phase) != 2) return 0;
+        if (side_has_human(rdram, rd(rdram, offense) & 1)) return 0;
+        return 1;
+    }
+
+    // ovl_a 0x8032CB54: 8033067C's answer (v0: 1 go for two) when the game's own chart gave it (Smarter Play
+    // Calling off, not college overtime): the same log line as blitz_cpu_go_for_two's.
+    void blitz_cpu_conversion_answer(uint8_t* rdram, recomp_context* ctx) {
+        if (option("smart_calls") || blitz::ot_force_two(rdram) || blitz::ot_college_period(rdram) > 0) return;
+        Situation s = situation(rdram, rd(rdram, offense) & 1);
+        fprintf(stderr, "[cpu] conversion, Q%d, %+d: %s (the game's chart)\n", s.quarter + 1, -s.deficit,
+                ctx->r2 ? "go for two" : "kick");
     }
 }

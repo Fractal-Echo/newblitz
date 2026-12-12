@@ -28,6 +28,7 @@ namespace blitz {
     void league_lineups_row(bool others_hidden);  // season_settings.cpp: a league pak's Lineups row (shown with a current lineup)
     void season_option_changed(const char* id, recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant prev,
                                recomp::config::OptionChangeContext ctx);
+    std::string adv_pak_playoffs_problem();  // adv_engine.cpp: "" when the league pak's playoff can be a season
 }
 #endif
 
@@ -55,6 +56,7 @@ namespace {
 
     std::once_flag latch_once;
     bool advanced = false;
+    bool playoffs_only = false;  // Advanced for a league pak's playoff (adv_engine.cpp)
 
     void latch() {
         if (const char* env = getenv("BLITZ_ADVANCED"); env != nullptr && *env != '\0') {
@@ -67,14 +69,18 @@ namespace {
         if (advanced && blitz::original_game()) {
             advanced = false;  // the original game's Season is the game's own
         }
-        if (advanced && blitz::league_active()) {
-            advanced = false;  // a league pak has no Season (content_pack_tp.cpp)
-            fprintf(stderr, "[mode] Advanced is off for a league pak\n");
+        if (blitz::league_active() && !blitz::original_game()) {
+            // A league pak has no Season of its own, but one with a playoff the season can hold plays it as Playoffs only
+            // (docs/PLAYOFF_MODE.md 2.9): the Advanced engine with the pak's bracket as its weeks, whatever Season Mode says.
+            std::string why = blitz::adv_pak_playoffs_problem();
+            playoffs_only = why.empty();
+            advanced = playoffs_only;
+            fprintf(stderr, "[mode] league pak: %s\n", playoffs_only ? "Playoffs only (Advanced engine)" : ("no Season (" + why + ")").c_str());
         }
         // No season to play (no divisions or schedule: a public build without the 2026 Season pak): the game's own
         // Season, quietly, rather than an Advanced mode with no league (2026-11-13). The setting keeps its value, so
         // adding the pak brings Advanced back.
-        if (advanced && blitz::pack_season() == nullptr) {
+        if (advanced && !playoffs_only && blitz::pack_season() == nullptr) {
             advanced = false;
             fprintf(stderr, "[mode] Advanced needs a season: Standard for this run (no 2026 Season)\n");
         }
@@ -87,7 +93,7 @@ namespace {
     [[maybe_unused]] const bool mode_soft_reset = blitz::on_soft_reset("game mode", [] {
         blitz::reset_once(original_once);
         blitz::reset_once(latch_once);
-        original = advanced = false;
+        original = advanced = playoffs_only = false;
         blitz_adv = 0;
     });
 }
@@ -124,6 +130,7 @@ namespace blitz {
         for (const char* id : {"lineups", "roster_room", "cpu_skill"}) season.update_option_hidden(id, o || none || league);
         blitz::league_lineups_row(o || none || !league);  // a league pak with a current lineup has its own Lineups row
         season.update_option_hidden("season_mode", o || none);
+        season.update_option_hidden("season_coop", o || none);  // season_coop.cpp: not in Original 1999
         // Content updates (rosters, uniforms and the posted paks, 1.0.6) mean something in either game: the paks come
         // either way, so the switch for them is always there.
         season.update_option_hidden("live_rosters", false);
@@ -192,6 +199,12 @@ namespace blitz {
     bool advanced_mode() {
         std::call_once(latch_once, latch);
         return advanced;
+    }
+
+    // Advanced for a league pak's playoff: Playoffs only (no regular season; the season's weeks are the bracket's rounds).
+    bool playoffs_only_mode() {
+        std::call_once(latch_once, latch);
+        return playoffs_only;
     }
 }
 

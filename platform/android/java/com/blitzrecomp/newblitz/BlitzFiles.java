@@ -11,7 +11,7 @@ import android.provider.OpenableColumns;
 import java.io.File;
 import java.io.FileNotFoundException;
 
-/** Hands a logs zip to whichever app the share sheet picks. Only files directly in the cache folder. */
+/** Hands a logs zip, or the champion screen's picture (shareImage), to whichever app the share sheet picks. Only files directly in the cache folder. */
 public class BlitzFiles extends ContentProvider {
     private File file(Uri uri) throws FileNotFoundException {
         String name = new File(uri.getPath()).getName();
@@ -28,7 +28,7 @@ public class BlitzFiles extends ContentProvider {
         try { File f = file(uri); c.addRow(new Object[] { f.getName(), f.length() }); } catch (FileNotFoundException e) { /* empty */ }
         return c;
     }
-    @Override public String getType(Uri uri) { return "application/zip"; }
+    @Override public String getType(Uri uri) { return uri.getPath() != null && uri.getPath().endsWith(".png") ? "image/png" : "application/zip"; }
     @Override public Uri insert(Uri uri, ContentValues v) { return null; }
     @Override public int delete(Uri uri, String s, String[] a) { return 0; }
     @Override public int update(Uri uri, ContentValues v, String s, String[] a) { return 0; }

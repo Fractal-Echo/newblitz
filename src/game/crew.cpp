@@ -53,6 +53,9 @@
 #include "team_store.h"
 #include "season_pak.h"
 #include "blitz_soft_reset.h"
+#include "league_rules.h"
+#include "crew_league.h"
+#include "league_headshots.h"
 namespace blitz { SDL_GameController* pad_on_port(int port); }  // controllers.cpp
 
 namespace live = blitz::teamdata::live;
@@ -69,6 +72,11 @@ namespace blitz {
     int game_lineup_week(uint8_t* rdram);               // content_pack_tp.cpp: the week whose lineup the game lays
     uint8_t* monitor_rdram();                           // dev_monitor.cpp
     std::string active_pack_id();
+    std::filesystem::path active_pack_dir();  // content_pack_tp.cpp: the playing roster pack's folder
+    bool league_active();                       // content_pack_tp.cpp: a league pak is the League
+    std::vector<std::string> league_team_ids();  // content_pack_tp.cpp: its team ids, by team index
+    bool league_lineup_current();               // season_settings.cpp: League Lineups says Current
+    bool original_game();
     bool probowl_on(int side);  // uniform_picker.cpp: R at team select
     bool redo_play_enabled();   // config.cpp: Settings → General → Redo Play (the menu steps too)
     int uniform_set_count(int team);
@@ -98,11 +106,67 @@ namespace {
     constexpr std::pair<blitz::teamdata::Art, const char*> pro_art[] = {
         {blitz::teamdata::Art::Logo, "lg"}, {blitz::teamdata::Art::SmallLogo, "ls"}, {blitz::teamdata::Art::Win, "win"}};
 
-    // A team's full name: the game's own (content_pack_tp.cpp), so no club's name is built into the app.
-    std::string team_name(const std::string& franchise) { return blitz::team_display_name(franchise); }
-
     bool enabled() {
         return std::get<bool>(recompui::config::get_config("rules").get_option_value("pick_crew"));
+    }
+
+    // --- Whose players ------------------------------------------------------------------------------------------
+    // The 2026 Season's player file (rosters_live.cpp), or a league pak's own players (its opening roster and current
+    // lineup, content_pack_tp.cpp league_crew_players). A team is its franchise ("BUF"), or with a league pak its pak id
+    // ("UGA"; the store's league teams carry no franchise). Not in Original 1999.
+    bool league() { return blitz::league_active(); }
+
+    // The team a team index is: a franchise, or the league pak's team id.
+    std::string team_key(int t) {
+        const auto ids = league() ? blitz::league_team_ids() : blitz::team_franchises();
+        return t >= 0 && (size_t)t < ids.size() ? ids[(size_t)t] : "";
+    }
+
+    // Where a team's saved crew lives in crews.json: the franchise, as always, or "league:<pak>/<team>", so a pick
+    // made for one league's team never reaches another league's (CFP's "TEX", say) and back.
+    std::string save_key(const std::string& f) {
+        if (!league() || f.empty() || f.rfind("PRO_", 0) == 0) return f;
+        return "league:" + blitz::active_pack_id() + "/" + f;
+    }
+
+    // A league team's players (crew_league.h): whoever plays now, then everyone else its pak names.
+    blitz::crew_league::Roster league_roster(const std::string& team) {
+        return blitz::crew_league::roster(team, blitz::league_crew_players(team), blitz::league_lineup_current());
+    }
+
+    std::vector<blitz::RosterPlayer> crew_roster(const std::string& f) {
+        return league() ? league_roster(f).players : blitz::roster_of(f);
+    }
+    std::optional<blitz::RosterPlayer> crew_player(const std::string& id) {
+        if (!league()) return blitz::roster_player(id);
+        std::string team = blitz::crew_league::team_of(id);
+        if (team.empty()) return std::nullopt;
+        for (const auto& p : league_roster(team).players)
+            if (p.id == id) return p;
+        return std::nullopt;
+    }
+    std::array<std::string, 15> crew_lineup(const std::string& f, int week) {
+        return league() ? league_roster(f).laid : blitz::lineup_ids(f, week);
+    }
+    std::array<std::string, 15> crew_full(const std::string& f) {
+        return league() ? league_roster(f).laid : blitz::full_ids(f);
+    }
+
+    // A team's full name: the game's own (content_pack_tp.cpp), so no club's name is built into the app.
+    std::string team_name(const std::string& franchise) {
+        if (league()) {
+            const auto ids = blitz::league_team_ids();
+            auto it = std::find(ids.begin(), ids.end(), franchise);
+            const auto* t = it == ids.end() ? nullptr : blitz::teamdata::store().at((size_t)(it - ids.begin()));
+            if (t) {
+                std::string city(t->city_name.data(), strnlen(t->city_name.data(), t->city_name.size()));
+                std::string nick = t->nickname();
+                std::string name = city.empty() ? nick : nick.empty() ? city : city + " " + nick;
+                if (!name.empty()) return name;
+            }
+            return franchise;
+        }
+        return blitz::team_display_name(franchise);
     }
 
     // --- Rows and pools -------------------------------------------------------------------------------------------
@@ -134,6 +198,7 @@ namespace {
     struct TeamCrew {
         std::string f;                              // franchise, or a Pro Bowl crew's key (PRO_LEFT, PRO_RIGHT, PRO_CPU)
         bool pro = false;                           // a Pro Bowl crew: every team's full-strength players
+        bool pak = false;                           // a league pak's team (its starters and bench: longer rows)
         std::map<std::string, int> slot_of;         // Pro Bowl: each candidate's slot in his team's full-strength lineup
         std::vector<blitz::RosterPlayer> roster;   // by depth rank, then file order
         std::array<std::string, 15> base{};        // the Lineups setting's ids
@@ -167,6 +232,7 @@ namespace {
         // fit (a hurt star has no depth-chart spot, but you can still pick him), and whoever it holds now.
         std::vector<const blitz::RosterPlayer*> pool(int row) const {
             static const size_t caps[RowCount] = {3, 3, 5, 6, 6, 6, 10};
+            static const size_t pak_caps[RowCount] = {6, 6, 8, 8, 8, 8, 12};  // a pak names few enough to show them all
             std::vector<const blitz::RosterPlayer*> out;
             auto add = [&](const blitz::RosterPlayer* p) {
                 if (p && p->number >= 0 && std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
@@ -182,7 +248,7 @@ namespace {
                 return out;
             }
             for (const auto& p : roster) {
-                if (out.size() >= caps[row]) break;
+                if (out.size() >= (pak ? pak_caps : caps)[row]) break;
                 if (p.number >= 0 && fits(row, p)) add(&p);
             }
             for (const std::string& id : full) {
@@ -239,8 +305,9 @@ namespace {
         std::lock_guard lock{crews_mutex};
         load_crews();
         std::map<int, std::string> out;
-        if (crews.contains(f) && crews[f].is_object()) {
-            for (auto& [k, v] : crews[f].items()) {
+        const std::string key = save_key(f);
+        if (crews.contains(key) && crews[key].is_object()) {
+            for (auto& [k, v] : crews[key].items()) {
                 if (v.is_string()) out[std::atoi(k.c_str())] = v.get<std::string>();
             }
         }
@@ -250,7 +317,7 @@ namespace {
     void store_row(const TeamCrew& t, int row) {
         std::lock_guard lock{crews_mutex};
         load_crews();
-        json& c = crews[t.f];
+        json& c = crews[save_key(t.f)];
         if (!c.is_object()) c = json::object();
         for (size_t i = 0; i < rows[row].slots.size(); i++) {
             std::string key = std::to_string(rows[row].slots[i]);
@@ -263,10 +330,11 @@ namespace {
     void forget_rows(const std::string& f, std::initializer_list<int> which) {
         std::lock_guard lock{crews_mutex};
         load_crews();
-        if (!crews.contains(f)) return;
+        const std::string key = save_key(f);
+        if (!crews.contains(key)) return;
         for (int row : which)
-            for (int s : rows[row].slots) crews[f].erase(std::to_string(s));
-        if (crews[f].empty()) crews.erase(f);
+            for (int s : rows[row].slots) crews[key].erase(std::to_string(s));
+        if (crews[key].empty()) crews.erase(key);
         save_crews();
     }
 
@@ -278,10 +346,11 @@ namespace {
     TeamCrew make_team(const std::string& f) {
         TeamCrew t;
         t.f = f;
-        t.roster = blitz::roster_of(f);
+        t.pak = league();
+        t.roster = crew_roster(f);
         std::stable_sort(t.roster.begin(), t.roster.end(), [](const auto& a, const auto& b) { return rank(a) < rank(b); });
-        t.base = blitz::lineup_ids(f, lineup_week.load());
-        t.full = blitz::full_ids(f);
+        t.base = crew_lineup(f, lineup_week.load());
+        t.full = crew_full(f);
         auto saved = saved_crew(f);
         for (int r = 0; r < RowCount; r++) {
             for (int s : rows[r].slots) {
@@ -455,15 +524,49 @@ namespace {
     std::map<std::string, int> faces_queued;  // handed to the renderer, on which UI tick (main thread only)
     int ui_tick = 0;
 
-    fs::path face_file(const std::string& id) { return blitz::rosters_dir() / "faces" / (id + ".jpg"); }
-    fs::path bundled_face(const std::string& id) { return recompui::file::get_program_path() / "rosters" / "faces" / (id + ".jpg"); }
-    std::string face_src(const std::string& id) { return "?/crew/" + id; }
-    // The id names a file and goes in a URL: ESPN ids are digits, and a crew locked in from the network could send
-    // anything (../). Anything else (an nfl: id) has no ESPN photo.
-    bool espn_id(const std::string& id) {
-        return !id.empty() && std::all_of(id.begin(), id.end(), [](char c) { return std::isalnum((unsigned char)c); });
+    // A league pak's photos (league_headshots.h, 2026-12-09): the playing pak's headshots.json names an ESPN college athlete
+    // for some of its players, found by crew id. Read once (the pack is chosen at launch).
+    const std::map<std::string, std::string>& league_athletes() {
+        static const std::map<std::string, std::string> m = [] {
+            std::map<std::string, std::string> out;
+            fs::path dir = blitz::active_pack_dir();
+            if (dir.empty()) return out;
+            std::ifstream in{dir / "headshots.json"};
+            if (!in) return out;
+            out = blitz::league_headshots::parse(std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()});
+            fprintf(stderr, "[crew] %s: headshots for %zu players (%s)\n", blitz::active_pack_id().c_str(), out.size(),
+                    blitz::league_headshots_allowed() ? "on" : "off");
+            return out;
+        }();
+        return m;
     }
+
+    // A player's photo: his face key (the name of its file in the cache and bundle), or "" for none. An NFL player's is
+    // his ESPN id; a league player's is "cfb" + his athlete id, when his pak names one. The key names a file and goes in a
+    // URL: letters and digits only, since a crew locked in from the network could send anything (../). Anything else
+    // (an nfl: id, a league player the pak has no photo for) has no ESPN photo.
+    std::string face_key(const std::string& id) {
+        if (id.rfind("lg-", 0) == 0) {
+            auto it = league_athletes().find(id);
+            return it == league_athletes().end() ? std::string{} : blitz::league_headshots::face_key(it->second);
+        }
+        bool plain = !id.empty() && std::all_of(id.begin(), id.end(), [](char c) { return std::isalnum((unsigned char)c); });
+        return plain && !league() ? id : std::string{};
+    }
+    // Whether photos may be used at all: the NFL's (the 2026 Season pak, or a private build), or the playing league pak's
+    // own; each behind the server's switch.
+    bool faces_allowed() { return league() ? blitz::league_headshots_allowed() : blitz::headshots_allowed(); }
+    fs::path face_file(const std::string& id) { return blitz::rosters_dir() / "faces" / (face_key(id) + ".jpg"); }
+    fs::path bundled_face(const std::string& id) { return recompui::file::get_program_path() / "rosters" / "faces" / (face_key(id) + ".jpg"); }
+    std::string face_src(const std::string& id) { return "?/crew/" + id; }
+    std::string face_url(const std::string& id) {
+        std::string key = face_key(id);
+        if (!blitz::league_headshots::athlete_of_key(key).empty()) return blitz::league_headshots::url_of_key(key);
+        return "https://a.espncdn.com/combiner/i?img=/i/headshots/nfl/players/full/" + key + ".png&w=96&h=70&format=jpg";
+    }
+    bool espn_id(const std::string& id) { return !face_key(id).empty(); }
     bool face_on_disk(const std::string& id) {
+        if (!espn_id(id)) return false;
         std::error_code ec;
         return fs::exists(face_file(id), ec) || fs::exists(bundled_face(id), ec);
     }
@@ -531,11 +634,10 @@ namespace {
             // more is asked of ESPN then.
             bool got = false;
             if (face_on_disk(id)) got = true;  // saved while it waited (an older session, a bundled copy)
-            else if (blitz::headshots_allowed()) {
+            else if (faces_allowed() && espn_id(id)) {
                 std::string body;
                 int status = 0;
-                std::string url = "https://a.espncdn.com/combiner/i?img=/i/headshots/nfl/players/full/" + id + ".png&w=96&h=70&format=jpg";
-                got = blitz::http_get(url, "", "", body, status) && body.size() > 100;
+                got = blitz::http_get(face_url(id), "", "", body, status) && body.size() > 100;
                 if (got) {
                     // Written whole, then renamed: the panel may read it the moment it's there.
                     std::error_code ec;
@@ -578,7 +680,7 @@ namespace {
         // Photos only where they're allowed (season_pak.h headshots_allowed: a private build, or the 2026 Season pak
         // with headshots on that the server hasn't switched off); else every card gets the Blitz portrait and nothing
         // is asked of ESPN (2026-11-13).
-        bool espn = blitz::headshots_allowed() && espn_id(id);
+        bool espn = faces_allowed() && espn_id(id);
         Faces& F = faces();
         std::lock_guard lock{F.mutex};
         if (!F.shown.insert(id).second) return;
@@ -644,7 +746,7 @@ namespace {
     bool queue_face(const std::string& id) {
         if (faces_queued.count(id)) return true;
         if (!espn_id(id)) return false;
-        if (!blitz::headshots_allowed()) return false;  // switched off: not the saved photos either
+        if (!faces_allowed()) return false;  // switched off: not the saved photos either
         std::ifstream in{face_file(id), std::ios::binary};
         // Else the app's own copy (Resources/rosters/faces, tools/roster_headshots.py at build time): a console or an
         // offline phone has faces without downloading any.
@@ -666,7 +768,7 @@ namespace {
     // Main thread: his Blitz portrait in place of a photo; false without the ROM's faces.
     bool queue_portrait(const std::string& id) {
         if (faces_queued.count(id)) return true;
-        auto p = blitz::roster_player(id);
+        auto p = crew_player(id);
         std::vector<char> pixels;
         uint32_t w = 0, h = 0;
         if (!blitz::blitz_portrait(p ? p->skin : -1, p ? p->team : "", pixels, w, h)) return false;
@@ -971,6 +1073,14 @@ namespace {
             }
             add_card(side, row, *pool[i], line);
         }
+        // A league pak names a player a slot (and its current lineup a few more): a row with no one else says so.
+        if (league() && line && pool.size() <= (size_t)rows[row].picks) {
+            Label* none = pv.context.create_element<Label>(line, "NO ONE ELSE IN THIS PAK", theme::Typography::LabelXS);
+            none->set_font_size(blitz::ui::px(11));
+            none->set_color(Color{184, 196, 218, 255});
+            line->set_align_items(AlignItems::Center);
+            none->set_margin_left(blitz::ui::px(8));
+        }
         for (const auto& c : pv.cards) if (c.row == row) style_card(c, t);
     }
 
@@ -1085,7 +1195,8 @@ namespace {
             });
         }
         if (!t.pro && page.kind == Offense) bar_button("Pick Line", [side] { flow.stack.push_back({side, Line}); pv.rebuild_page = true; });
-        if (!t.pro) bar_button("This Week's", [side, page] {
+        // Back to the lineup the game lays: the week's for the 2026 Season, the pak's for a league.
+        if (!t.pro) bar_button(league() ? "Pak Lineup" : "This Week's", [side, page] {
             TeamCrew& t = flow.crews[side];
             if (page.kind == Defense) forget_rows(t.f, {DLINE, BACK});
             else if (page.kind == Line) forget_rows(t.f, {LINE});
@@ -1492,11 +1603,14 @@ namespace {
         return ids;
     }
 
-    // Headshots are worth fetching ahead: Modern's 2026 Season, photos allowed (the season server's switch), and
-    // not a lean device (BLITZ_LEAN: on demand only, so a potato's memory and network go to the game).
+    // Headshots are worth fetching ahead: Modern's 2026 Season, or a league pak that carries photos, photos allowed (the
+    // server's switch), and not a lean device (BLITZ_LEAN: on demand only, so a potato's memory and network go to the game).
     bool prefetch_wanted() {
-        return !lean_device() && blitz::active_pack_id() == "blitz2026" && blitz::headshots_allowed();
+        if (lean_device() || !faces_allowed()) return false;
+        return league() ? !league_athletes().empty() : blitz::active_pack_id() == "blitz2026";
     }
+    // A team's players are known: the 2026 Season's rosters are in, or the league pak's (always, once it's loaded).
+    bool team_players_known(const std::string& f) { return league() ? !crew_roster(f).empty() : !blitz::roster_of(f).empty(); }
 
     // Every UI tick (crew_update): the hovered teams' cards, and the background preload of every team's offense,
     // a team a tick, once the game has been up a few seconds in the menus (the rosters are in by then).
@@ -1508,7 +1622,7 @@ namespace {
             hovered.swap(hover_teams);
         }
         for (const std::string& f : hovered) {
-            if (enabled() && prefetch_wanted() && !blitz::roster_of(f).empty()) prefetch(crew_card_ids(f, false), Hovered, "team select (" + f + ")");
+            if (enabled() && prefetch_wanted() && team_players_known(f)) prefetch(crew_card_ids(f, false), Hovered, "team select (" + f + ")");
         }
 
         static int stage = 0;  // 0 waiting, 1 a team a tick, 2 done
@@ -1528,10 +1642,10 @@ namespace {
                 return;
             }
             if (blitz_play_mode() != 0 || !prefetch_wanted()) return;  // looked at again in a second
-            for (const std::string& f : blitz::team_franchises()) {
+            for (const std::string& f : league() ? blitz::league_team_ids() : blitz::team_franchises()) {
                 if (!f.empty() && std::find(teams.begin(), teams.end(), f) == teams.end()) teams.push_back(f);
             }
-            if (teams.empty() || blitz::roster_of(teams.front()).empty()) {  // no rosters yet
+            if (teams.empty() || !team_players_known(teams.front())) {  // no rosters yet
                 teams.clear();
                 return;
             }
@@ -1569,20 +1683,32 @@ namespace blitz {
         if (sent[side] || now - since[side] < std::chrono::milliseconds(500)) return;
         sent[side] = true;
         int t = team_of_slot(slot);
-        auto franchises = team_franchises();
-        if (t < 0 || (size_t)t >= franchises.size()) return;
+        std::string team = team_key(t);  // a franchise, or a league pak's team id
+        if (t < 0 || team.empty()) return;
         std::lock_guard lock{hover_mutex};
-        hover_teams.push_back(franchises[(size_t)t]);
+        hover_teams.push_back(team);
     }
 }
 
 namespace blitz {
+    // Pick Your Crew has players to pick from: the 2026 Season's player file, or a league pak's own players. Not in
+    // Original 1999 (the game's teams as they were) nor with any other content pack.
+    bool crew_available() {
+        if (original_game()) return false;
+        return league_active() || active_pack_id() == "blitz2026";
+    }
+    // A game slot's team as Pick Your Crew knows it (a franchise, or a league pak's team id); "" for none.
+    std::string crew_team_of_slot(int slot) { return slot >= 0 ? team_key(team_of_slot(slot)) : ""; }
+
     // Roster Room (roster_room.cpp): every team's saved crew, and Lock In's replacement for the teams it sends
     // (a team with no slots left loses its crew). Pro Bowl crews (PRO_*) are left alone.
     std::string crews_json() {
         std::lock_guard lock{crews_mutex};
         load_crews();
-        return crews.dump();
+        json nfl = json::object();  // the 2026 Season's teams only: a league pak's crews ("league:...") aren't its
+        for (auto& [k, v] : crews.items())
+            if (k.rfind("league:", 0) != 0) nfl[k] = v;
+        return nfl.dump();
     }
     int crews_lock_in(const std::string& body) {
         json in = json::parse(body, nullptr, false);
@@ -1840,7 +1966,7 @@ namespace blitz {
     // Season's pre-game screen (season_pregame.cpp): the panel for the player's team and the CPU's, outside team select
     // (picks are saved as they're made; the kickoff writes them in). False when Pick Your Crew can't open.
     bool crew_pregame_start(const std::string& mine, const std::string& cpu) {
-        if (!enabled() || wait_state != Idle || mine.empty() || blitz::roster_of(mine).empty()) return false;
+        if (!enabled() || wait_state != Idle || mine.empty() || crew_roster(mine).empty()) return false;
         // The week the game will lay, as team select reads it: a season's later week has no team select of its own, so
         // the panel showed the last team select's (or, after a restart, the latest) week's lineup with Advanced on.
         if (uint8_t* rdram = blitz::monitor_rdram()) lineup_week = blitz::game_lineup_week(rdram);
@@ -1872,12 +1998,15 @@ namespace blitz {
                           "and a flex from the skill players left, the line if you like, then your defense (three "
                           "linemen, four behind them) and the CPU's team. Looks only: the game rates teams, not players. "
                           "Picks are remembered for each team; anything you don't pick is the Lineups setting's player "
-                          "(Settings → Teams). With the 2026 Season only.",
+                          "(Settings → Teams). With the 2026 Season, or a league pak's own players (its roster and current "
+                          "lineup).",
                           true);
     }
 }
 
 namespace blitz { bool autopilot_sets_up_games(); }  // autopilot.cpp
+namespace blitz { bool season_team_pick(uint8_t* rdram); }  // season_pregame.cpp: a new season's team select
+namespace blitz::playoffs { bool auto_confirm(uint8_t* rdram); }  // playoff.cpp: a game set on the Playoffs pre-game screen
 extern "C" int blitz_opp_preview(uint8_t* rdram);  // opponent_select.cpp
 
 extern "C" {
@@ -1900,7 +2029,6 @@ extern "C" {
                 wait_state = Idle;
                 names_pending = true;
                 blitz::probowl_names(rdram);
-                const auto& fr = blitz::team_franchises();
                 uint32_t hh = (uint32_t)MEM_W(0, (gpr)(int32_t)humans);
                 for (int s = 0; s < 2; s++) {
                     bool human = ((hh >> (2 * s)) & 3) != 0;
@@ -1908,7 +2036,7 @@ extern "C" {
                     int32_t team = MEM_W(0, (gpr)(int32_t)(chosen + 4 * s));
                     int t = team >= 0 ? blitz::team_of_slot(team) : -1;
                     vs_key[s] = vs_pro[s] ? (!human ? "PRO_CPU" : s == 0 ? "PRO_LEFT" : "PRO_RIGHT")
-                                          : t >= 0 && (size_t)t < fr.size() ? fr[(size_t)t] : "";
+                                          : team_key(t);
                 }
                 vs_wanted = vs_pro[0] || vs_pro[1];
                 return 0;
@@ -1917,9 +2045,18 @@ extern "C" {
                 break;
         }
         bool any_pro = blitz::probowl_on(0) || blitz::probowl_on(1);
-        if ((!enabled() && !any_pro) || MEM_W(0, (gpr)(int32_t)phase) == 7 || blitz::active_pack_id() != "blitz2026") return 0;
+        if ((!enabled() && !any_pro) || MEM_W(0, (gpr)(int32_t)phase) == 7 || !blitz::crew_available()) return 0;
         if (blitz::autopilot_sets_up_games()) return 0;  // Autopilot Back to Back: the remembered crews, no panel
-        const auto& franchises = blitz::team_franchises();
+        // Season (and a league pak's Playoffs) reaches team select only at a new season, to pick the season's team: the
+        // crew is picked before each game, on Season's pre-game screen (season_pregame.cpp), not here (team, 1.1.0 beta).
+        if (blitz::season_team_pick(rdram)) {
+            fprintf(stderr, "[crew] team select: a new season's team, no panel (each game's pre-game screen has it)\n");
+            return 0;
+        }
+        if (blitz::playoffs::auto_confirm(rdram)) {  // Playoffs: picked on the pre-game screen (playoff_pregame.cpp), no panel
+            fprintf(stderr, "[crew] team select: a Playoffs game set on its pre-game screen, no panel\n");
+            return 0;
+        }
         uint32_t h = (uint32_t)MEM_W(0, (gpr)(int32_t)humans);
         lineup_week = blitz::game_lineup_week(rdram);
         std::lock_guard lock{flow_mutex};
@@ -1930,7 +2067,7 @@ extern "C" {
             int32_t team = MEM_W(0, (gpr)(int32_t)(chosen + 4 * s));
             if (team < 0 && !flow.human[s]) team = blitz_opp_preview(rdram);  // the CPU's, picked early
             if (team >= 0) team = blitz::team_of_slot(team);  // a game slot -> the team in it
-            if (team >= 0 && (size_t)team < franchises.size()) flow.team[s] = franchises[(size_t)team];
+            if (team >= 0 && !team_key(team).empty()) flow.team[s] = team_key(team);
             else if (flow.human[s]) return 0;
         }
         // A CPU Pro Bowl crew: the league's top players at random, new each game (Pick CPU can change it).
@@ -1949,7 +2086,7 @@ extern "C" {
             }
         }
         int first = flow.human[0] ? 0 : flow.human[1] ? 1 : -1;
-        if (first < 0 || (!enabled() && !flow.pro[first] && !flow.pro[1 - first]) || blitz::roster_of(flow.team[first]).empty()) return 0;
+        if (first < 0 || (!enabled() && !flow.pro[first] && !flow.pro[1 - first]) || crew_roster(flow.team[first]).empty()) return 0;
         if (!enabled() && !flow.pro[first]) first = 1 - first;  // only the other human's Pro Bowl crew to build
         if (!flow.human[first]) return 0;
         flow.stack.push_back({first, flow.pro[first] ? TeamPage : Offense});
@@ -1964,12 +2101,12 @@ extern "C" {
     void blitz_crew_kickoff(uint8_t* rdram, int32_t team0, int32_t team1, int32_t set0, int32_t set1) {
         names_pending = false;  // the game's copies have them from here
         vs_wanted = false;
-        if (blitz::active_pack_id() != "blitz2026") return;
+        if (!blitz::crew_available()) return;
         const auto& franchises = blitz::team_franchises();
         int32_t team[2] = {team0, team1};
         uint32_t h = (uint32_t)MEM_W(0, (gpr)(int32_t)humans);
         for (int s = 0; s < 2; s++) {
-            if (team[s] < 0 || (size_t)team[s] >= franchises.size()) continue;
+            if (team[s] < 0) continue;
             if (!live::has_copy(rdram, s)) continue;
             if (blitz::probowl_on(s)) {  // a Pro Bowl crew: all 15 players, its name, each in his own team's uniform
                 bool human = ((h >> (2 * s)) & 3) != 0;
@@ -2014,15 +2151,16 @@ extern "C" {
                 continue;
             }
             if (!enabled()) continue;
-            const std::string& f = franchises[(size_t)blitz::team_of_slot(team[s])];
-            auto crew = saved_crew(f);
+            const std::string f = team_key(blitz::team_of_slot(team[s]));
+            auto crew = f.empty() ? std::map<int, std::string>{} : saved_crew(f);
             if (crew.empty()) continue;
+            std::string detail;  // the skill players, for the log: " (QB #14 Smith, WR #1 Jones)"
             std::set<std::string> on_team;
-            for (const auto& p : blitz::roster_of(f)) on_team.insert(p.id);
+            for (const auto& p : crew_roster(f)) on_team.insert(p.id);
             int n = 0;
             for (auto& [slot, id] : crew) {
                 if (slot < 0 || slot > 13 || !on_team.count(id)) continue;  // traded or released: the lineup's player
-                auto p = blitz::roster_player(id);
+                auto p = crew_player(id);
                 if (!p || p->number < 0) continue;
                 if (live::copy_last(rdram, s, slot) != p->last) {
                     live::set_copy_last(rdram, s, slot, p->last);
@@ -2033,8 +2171,11 @@ extern "C" {
                 live::set_copy_heavy(rdram, s, slot, heavy);
                 if (p->skin >= 0) live::set_copy_skin(rdram, s, slot, p->skin);
                 n++;
+                if (slot >= 3 && slot <= 6)
+                    detail += std::string(detail.empty() ? " (" : ", ") + rows[slot - 3].label + " #" + std::to_string(p->number) + " " + p->last;
             }
-            fprintf(stderr, "[crew] kickoff: %s, %d picked slot(s)\n", f.c_str(), n);
+            if (!detail.empty()) detail += ")";
+            fprintf(stderr, "[crew] kickoff: %s%s, %d picked slot(s)%s\n", league() ? "league " : "", f.c_str(), n, detail.c_str());
         }
     }
 }

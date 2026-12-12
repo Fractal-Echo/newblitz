@@ -26,6 +26,8 @@
 #   tools/live.sh stop
 # The app is stopped automatically after 30 minutes (BLITZ_LIVE_MAX=<seconds>) or once its log passes 50 MB.
 # BLITZ_APP=<build dir> and BLITZ_DATA=<app folder> pick another build or data folder (as in run_dev.sh).
+# BLITZ_WINDOW_SIZE=WxH and BLITZ_WINDOW_DISPLAY=<index or part of a display's name, e.g. Built-in> (start's ENV) keep a
+# test window small and off the screen someone is using (Mac).
 # Instances start muted (BLITZ_MUTE=1); BLITZ_LIVE_SOUND=1 lets them play sound.
 # Two instances at once: give the second its own BLITZ_LIVE_DIR (and BLITZ_DATA); every command then
 # needs the same BLITZ_LIVE_DIR.

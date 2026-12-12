@@ -68,6 +68,7 @@ namespace blitz {
     void tsbar_frame(uint8_t* rdram, recomp_context* ctx);  // team_select_bar.cpp: Random Team, Difficulty
     void tsbar_kickoff(uint8_t* rdram, int32_t team0, int32_t team1);
     uint8_t* monitor_rdram();                  // dev_monitor.cpp
+    bool season_team_pick(uint8_t* rdram);     // season_pregame.cpp: a new season's team, its games' picks come later
 #if BLITZ_MODERN
     bool fs_register_file(const std::string& name, std::vector<uint8_t> data);  // art_dropin.cpp: added game files
     int32_t fs_file_index(const std::string& name);
@@ -691,9 +692,12 @@ extern "C" {
     void blitz_uniform_picker(uint8_t* rdram, recomp_context* ctx) {
         blitz_team_select_frame();  // savestate.cpp: □ goes back here, in every mode
         blitz::autopilot_team_select_frame();  // autopilot.cpp: Back to Back picks the teams
-        // Season: uniforms too since 2026-11-02 (team), but no Pro Bowl (a crew isn't the team the standings follow), and
-        // no team select hint, which names it.
+        // Season: no Pro Bowl (a crew isn't the team the standings follow), and no team select hint, which names it.
+        // Uniforms too from 2026-11-02 (team), until each game got Season's pre-game screen: where it plays the season
+        // (season_team_pick), this team select only picks the season's team, so no uniforms here either (team, 1.1.0
+        // beta); the screen before each game has them.
         bool season = MEM_W(0, (gpr)(int32_t)game_mode) == 2;
+        const bool season_pick = blitz::season_team_pick(rdram);
 #if BLITZ_MODERN
         if (blitz::original_game()) return;  // the original game: no uniform sets, crews or Pro Bowl (nor the hint naming them)
         blitz::tsbar_frame(rdram, ctx);  // the Team Select Bar's buttons: a Random Team jump moves the cursor (r22) first
@@ -701,7 +705,8 @@ extern "C" {
 #endif
         if (!season) blitz::hints_mark_team_select();
         blitz::picker_season = season;
-        if (enabled()) picker_listening_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        // Listening is what the Team Select Bar's Change Uniform and the touch UNIFORM button follow.
+        if (enabled() && !season_pick) picker_listening_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                       std::chrono::steady_clock::now().time_since_epoch()).count();
 #if BLITZ_MODERN
         // Roster Room locked in while ovl_b stayed loaded (it reloads only after a game): its crews now.
@@ -767,7 +772,7 @@ extern "C" {
             }
         }
 #endif
-        if (side < 0 || side > 1 || team < 0 || !enabled()) return;
+        if (side < 0 || side > 1 || team < 0 || !enabled() || season_pick) return;
         if (team != g.team[side]) {  // the game re-dressed the model in the new team's home set
             if (g.set[side] >= 2) {  // an extra set belongs to the team it was picked for
                 return_slots(rdram, side);
@@ -858,15 +863,18 @@ extern "C" {
         return 0;
     }
 
-    // ovl_a 0x80302F40, before func_80256850(team0, set0, team1, set1): the picked sets win.
-    void blitz_uniform_kickoff(recomp_context* ctx) {
-        uint8_t* rdram = blitz::monitor_rdram();
-        // The attract demo wears the game's own sets, not the last game's picks.
-        if (rdram == nullptr || MEM_W(0, (gpr)(int32_t)attract_phase) == 7) return;
+}
+
+namespace {
+    // The kickoff's choice (blitz_uniform_kickoff), or with `coming` set a dry run of it for the VS screen, which comes
+    // before the kickoff: the same picks, clash rule and Random draw (kept for the matchup, so the kickoff draws the same),
+    // nothing written; coming[side] gets the set each side will wear: "home", "away" or an extra set's id.
+    void kickoff_sets(uint8_t* rdram, recomp_context* ctx, std::string* coming) {
+        const bool dry = coming != nullptr;
 #if BLITZ_MODERN
         // Pick Your Crew's players and Pro Bowl crews (the game's own sets so far: a crew dresses opposite a team).
-        blitz_crew_kickoff(rdram, (int32_t)ctx->r4, (int32_t)ctx->r6, (int32_t)ctx->r5, (int32_t)ctx->r7);
-        blitz::tsbar_kickoff(rdram, (int32_t)ctx->r4, (int32_t)ctx->r6);  // the Team Select Bar's CPU difficulty
+        if (!dry) blitz_crew_kickoff(rdram, (int32_t)ctx->r4, (int32_t)ctx->r6, (int32_t)ctx->r5, (int32_t)ctx->r7);
+        if (!dry) blitz::tsbar_kickoff(rdram, (int32_t)ctx->r4, (int32_t)ctx->r6);  // the Team Select Bar's CPU difficulty
 #endif
         bool picker = enabled();
         // A pick holds for the team it was made for: Season reaches team select only at a new season, so next week the
@@ -978,16 +986,26 @@ extern "C" {
                     const auto* sets = sets_of(team[s]);
                     wear[s] = best_set >= 2 && sets ? &(*sets)[(size_t)(best_set - 2)] : nullptr;
                     set[s] = best_set >= 2 ? 1 : best_set;
-                    fprintf(stderr, "[uniform] league clash: side %d set %d against side %d set %d; side %d wears set %d\n",
-                            0, now[0], 1, now[1], s, best_set);
+                    if (!dry)
+                        fprintf(stderr, "[uniform] league clash: side %d set %d against side %d set %d; side %d wears set %d\n",
+                                0, now[0], 1, now[1], s, best_set);
                 }
-                else {
+                else if (!dry) {
                     fprintf(stderr, "[uniform] league clash: sides %d/%d sets %d/%d, both picked or nothing fits: kept\n",
                             t0, t1, now[0], now[1]);
                 }
             }
         }
 #endif
+        if (dry) {
+            for (int s = 0; s < 2; s++) {
+                const auto* sets = sets_of(team[s]);
+                coming[s] = wear[s] ? wear[s]->id
+                          : set[s] >= 2 && sets && set[s] - 2 < (int)sets->size() ? (*sets)[(size_t)(set[s] - 2)].id  // picked, lent
+                          : set[s] >= 1 ? "away" : "home";
+            }
+            return;
+        }
         // A set for an unpicked side goes into this game's copy of the team (ovl_b's confirm copy, which the game
         // dresses from now; each new game copies afresh), worn as "away".
         for (int s = 0; s < 2; s++) {
@@ -1014,5 +1032,43 @@ extern "C" {
             fprintf(stderr, "[uniform] kickoff: left %s, right %s\n", wear[0] ? wear[0]->name.c_str() : set[0] ? "away" : "home",
                     wear[1] ? wear[1]->name.c_str() : set[1] ? "away" : "home");
         }
+    }
+}
+
+namespace blitz {
+    // The VS screen (before the kickoff; content_pack_tp.cpp league_vs_helmets): the set each side will wear, as the
+    // kickoff will choose it: "home", "away" or an extra set's id ("" for a side with no team). The game's own first try
+    // is the one ovl_a 0x80302ED4 makes from two flags: clash (D_802E2182) and which side changes (0x802EA474). The
+    // clash byte is only written by the confirm copy (ovl_b 0x802F5360), which runs after the VS screen, so here it
+    // still holds the last game's; the clash comes from the table that copy reads instead (the store's, as auto_set).
+    void uniform_coming_sets(uint8_t* rdram, std::string coming[2]) {
+        coming[0].clear();
+        coming[1].clear();
+        if (rdram == nullptr || MEM_W(0, (gpr)(int32_t)attract_phase) == 7) return;
+        recomp_context c{};
+        c.r4 = (gpr)MEM_W(0, (gpr)(int32_t)chosen);
+        c.r6 = (gpr)MEM_W(0, (gpr)(int32_t)(chosen + 4));
+        if ((int32_t)c.r4 < 0 || (int32_t)c.r6 < 0) return;
+#if BLITZ_MODERN
+        const int t0 = blitz::team_of_slot((int32_t)c.r4), t1 = blitz::team_of_slot((int32_t)c.r6);
+        if (t0 >= 0 && t1 >= 0 && blitz::teamdata::store().clashes((size_t)t0, (size_t)t1)) {
+#else
+        if (MEM_B(0, (gpr)(int32_t)0x802E2182) != 0) {
+#endif
+            bool left_changes = MEM_W(0, (gpr)(int32_t)0x802EA474) != 0;
+            c.r5 = left_changes ? 1 : 0;
+            c.r7 = left_changes ? 0 : 1;
+        }
+        kickoff_sets(rdram, &c, coming);
+    }
+}
+
+extern "C" {
+    // ovl_a 0x80302F40, before func_80256850(team0, set0, team1, set1): the picked sets win.
+    void blitz_uniform_kickoff(recomp_context* ctx) {
+        uint8_t* rdram = blitz::monitor_rdram();
+        // The attract demo wears the game's own sets, not the last game's picks.
+        if (rdram == nullptr || MEM_W(0, (gpr)(int32_t)attract_phase) == 7) return;
+        kickoff_sets(rdram, ctx, nullptr);
     }
 }

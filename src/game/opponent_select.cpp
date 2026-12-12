@@ -34,11 +34,14 @@ extern "C" {
     void func_8027A374(uint8_t* rdram, recomp_context* ctx);
     void func_8027A010(uint8_t* rdram, recomp_context* ctx);
     void ovl_b_func_802FA080(uint8_t* rdram, recomp_context* ctx);  // a side's list, logo, ratings, QB record
+    void blitz_v32_jumped(int32_t side, int32_t team);               // engine32.cpp: where the A-Z list's cursor is
 }
 
 namespace blitz {
     void tsbar_reset();  // team_select_bar.cpp: a new team select, the CPU difficulty back to the team's own
     int checkpoint_opponent(uint8_t* rdram, int human_side, int human_team);  // checkpoint.cpp, or -1
+    void playoff_force_teams(uint8_t* rdram);                  // playoff.cpp: an armed playoff game's two teams
+    int playoff_preview(uint8_t* rdram, int cpu_side);          // playoff.cpp: its CPU team, or -1
 }
 
 namespace {
@@ -152,12 +155,13 @@ extern "C" {
     // model process is started with it and only sets itself up right for that one, so the starting
     // team is switched to a few frames later (blitz_opp_uniform), as a move would.
     void blitz_opp_setup(uint8_t* rdram, int32_t side, gpr* controller, gpr* team) {
-        (void)team;
+        blitz_v32_jumped(side, (int32_t)*team);  // the list starts on its first slot (s6): up / down step from there
         if (!g.woken || side != g.cpu) return;
         *controller = g.slot ^ 2;
         int human_team = rd(rdram, chosen + 4 * (1 - g.cpu));
         int resume = blitz::checkpoint_opponent(rdram, 1 - g.cpu, human_team);
-        g.start = resume >= 0 ? resume : game_pick(rdram, g.cpu);
+        int forced = blitz::playoff_preview(rdram, g.cpu);  // Playoffs: the bracket game's other team
+        g.start = resume >= 0 ? resume : forced >= 0 ? forced : game_pick(rdram, g.cpu);
     }
 
     // "CHOOSE OPPONENT" above the opponent's logo, in the list's font, yellow like the selected team.
@@ -213,6 +217,7 @@ extern "C" {
         static const bool skip = getenv("BLITZ_OPP_NO_UNIFORM") != nullptr;  // tests
         if (skip || !g.woken || side != g.cpu || team <= 0 || ++g.frames != 3) return;
         ctx->r22 = team;  // the list's cursor (s6)
+        blitz_v32_jumped(side, team);
         gpr a0 = ctx->r4, a1 = ctx->r5, a2 = ctx->r6;
         ctx->r4 = side;
         ctx->r5 = team;
@@ -279,6 +284,7 @@ extern "C" {
         if (!context(rdram, cpu, slot)) return -1;
         int32_t t = rd(rdram, chosen + 4 * cpu);
         if (t >= 0) return t;
+        if (int forced = blitz::playoff_preview(rdram, cpu); forced >= 0) return forced;
         if (g.cpu == cpu && g.team >= 0) return g.team;
         int human_team = rd(rdram, chosen + 4 * (1 - cpu));
         int resume = blitz::checkpoint_opponent(rdram, 1 - cpu, human_team);
@@ -306,5 +312,6 @@ extern "C" {
             if (t == other && n > 1) t = (t + 1) % n;
             wr(rdram, chosen + 4 * s, t);
         }
+        blitz::playoff_force_teams(rdram);  // Playoffs: an armed bracket game's teams, whatever was picked
     }
 }

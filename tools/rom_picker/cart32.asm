@@ -10,7 +10,9 @@
 ; Expansion Pak, at 0x80400000 (Full).
 ;
 ; cart32.bin, in the loaded block (CODE, engine32_layout.h cart::code):
-;   team select in name order over 32 (as order_orig.asm, whose sites it takes; the game's own steps stay 31-based)
+;   team select in name order over 32 (as order_orig.asm, whose sites it takes; the game's own steps stay 31-based),
+;   or over a league pak's N teams repeated through the 32 slots (a playoff league cart: slot s = team s mod N; ORDER
+;   lists each team's own slot once, POS every slot's place, and a jump goes to the team's own slot, as order_orig)
 ;   802FA504  slti s1, s1, 0x1F -> 0x20 (the export: a row below may be the 32nd team)
 ;   802F5564  lbu v0, 0(v0)     -> j clash   (the game's 31 x 31 clash read; the delay slot's lui at stays)
 ; Only t3-t9 are used at the order sites, t0-t3 at the clash.
@@ -78,28 +80,29 @@ SEASON: .word 0, 0, 0          ; the same for the season (0 = none)
 
 .create "cart32.bin", CODE
 .org CODE
-; t3 a slot, t4 the direction (+-1) -> t3 the next slot that way in name order. Linked t9.
+; t3 a slot, t4 the direction (+-1, or 0: its team's own slot) -> t3 the next slot that way in name order, over the N
+; teams in ORDER. Linked t9; t8 is free here (moved and row are done with it).
 step:
     sltiu t5, t3, TEAMS
     bnez  t5, @@in
     nop
     move  t3, zero
 @@in:
-    la    t5, POS
-    addu  t5, t5, t3
-    lbu   t6, 0(t5)
+    la    t8, ORDER
+    addu  t5, t8, t3
+    lbu   t6, TEAMS(t5)         ; POS[slot] (POS follows ORDER)
     addu  t6, t6, t4
+    lbu   t5, -1(t8)            ; N
     bgez  t6, @@low
     nop
-    addiu t6, t6, TEAMS
+    addu  t6, t6, t5
 @@low:
-    slti  t5, t6, TEAMS
-    bnez  t5, @@pick
+    slt   t3, t6, t5
+    bnez  t3, @@pick
     nop
-    addiu t6, t6, -TEAMS
+    subu  t6, t6, t5
 @@pick:
-    la    t5, ORDER
-    addu  t5, t5, t6
+    addu  t5, t8, t6
     jr    t9
     lbu   t3, 0(t5)
 
@@ -115,7 +118,8 @@ reset:
     nop
 
 ; The game stepped s6 by one in its own order (up: was < 30 ? was + 1 : 0; down: was > 0 ? was - 1 : 30; from Houston,
-; 31, the same rules give 0 and 30), or jumped: a step goes to the next team in name order, a jump stays.
+; 31, the same rules give 0 and 30), or jumped: a step goes to the next team in name order, a jump to the same team's
+; own slot (itself with 32 teams; a league's, so a Season pick is the slot its playoff field names).
 moved:
     la    t7, CUR
     sltiu t5, s5, 2
@@ -136,14 +140,16 @@ moved:
     nop
     addiu t6, zero, LAST
 @@down:
-    bne   t6, s6, @@take
+    beq   t6, s6, @@step
     addiu t4, zero, -1
+@@take:
+    move  t3, s6
+    move  t4, zero
 @@step:
     la    t8, step
     jalr  t8, t9                ; armips: jalr target, link
     nop
     move  s6, t3
-@@take:
     sb    s6, 0(t7)
 @@done:
     sll   s0, s6, 16
@@ -192,8 +198,9 @@ clash:
 .align 4
 NEXT:    .word 0x8024AEA4       ; the call reset displaced (the export sets it)
 CUR:     .byte -1, -1           ; each list's cursor slot, as last shown
-ORDER:   .fill TEAMS, 0         ; position -> slot (the export fills it)
-POS:     .fill TEAMS, 0         ; slot -> position
+N:       .byte TEAMS            ; the teams team select lists (the export sets it; just before ORDER)
+ORDER:   .fill TEAMS, 0         ; position -> slot (the export fills its first N)
+POS:     .fill TEAMS, 0         ; slot -> position (every slot: a league's repeats too)
 .if . > END
 .error "cart32.asm is past the loaded block"
 .endif

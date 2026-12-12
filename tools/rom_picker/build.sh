@@ -78,7 +78,7 @@ out += "constexpr uint32_t rom_cart32_boot[] = {\n    " + words("cart32_boot.bin
 data = open("cart32.bin", "rb").read()
 out += "constexpr uint32_t rom_cart32_code[] = {\n    " + words("cart32.bin", (len(data) + 3) & ~3) + "\n};\n"
 out += "constexpr uint32_t rom_cart32_vram = 0x800F1110, rom_cart32_boot_vram = 0x80024EC0"
-for k in ("load", "block", "season", "reset", "moved", "above_0", "above_n", "below_0", "below_n", "clash", "next", "cur", "order", "pos"):
+for k in ("load", "block", "season", "reset", "moved", "above_0", "above_n", "below_0", "below_n", "clash", "next", "cur", "n", "order", "pos"):
     out += f",\n                   rom_cart32_{k} = 0x{c[k]:08X}"
 out += ";\n"
 out += "// File lookup past the sorted TOC at 0x8001C9B4 (over guMtxXFML), 0x8C bytes: boot 0x80001CDC calls it.\n"

@@ -16,6 +16,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -31,12 +32,15 @@
 #include "engine32_layout.h"
 #include "season_data.h"
 #include "../cart/cart_season.h"
+#include "league_rules.h"
 namespace blitz {
     std::vector<std::string> team_franchises();  // content_pack_tp.cpp
     bool league_active();                        // content_pack_tp.cpp: a league pak (2-30 teams, Arcade)
     bool league_plays_mode(int mode);            // its main-menu modes (0 Arcade, 1 Tournament, 2 Season, 3 Play Editor)
     int team_of_slot(int slot);                  // engine32.cpp: the store's team in a game slot (a league repeats)
     std::string active_pack_id();                // content_pack_tp.cpp
+    int league_team_index(const std::string& id);  // content_pack_tp.cpp: a league team's store index, or -1
+    int league_team_count();                     // content_pack_tp.cpp: the active league's teams (0: none)
     uint16_t league_cart_part(uint16_t id);      // content_pack_tp.cpp: a set's "cart_files" texture for its own file
     size_t league_cart_files();
 }
@@ -72,6 +76,7 @@ namespace blitz {
         int first_down = 30, touchback = 20, two_point = 90;
         bool pat_miss = false, one_ot = false;
         std::string league_left_out;
+        bool college_ot = false;
     };
     ExportRules export_rules();
     int export_venue(const std::string& abbr);
@@ -170,6 +175,144 @@ namespace {
             r.swap(Rom::ovl_b(0x802F8D28), 0xAFBF0050, 0x00000000)) {
             done.push_back("no Rumble Pak screen");
         }
+        // Co-op Season (docs/COOP_SEASON.md; the switch found by velvetkayak4821, newblitz PR #3): player 2 presses
+        // START during a Season game to join in, as Arcade's "press start to join in" does, but only onto your team.
+        // The game already has all of it; Season turns it off in two places, which these words turn back on:
+        //  - 0x80249928 (func_80249840 handing out each slot's START handler): bne v0,v1 becomes b, so the CPU's
+        //    slots get Arcade's join handler (0x802496DC) instead of the do-nothing one (0x80249838).
+        //  - 0x802497CC (that join handler): beq v0,v1 (Season? then skip) becomes a nop, so it spawns the join
+        //    process (0x8026646C), which runs Controller Select over the game.
+        // Controller Select then needs two things a Season game never set up:
+        //  - coop_move, over guRandom (0x8001D400, which nothing calls), called at 0x80266090 in place of the
+        //    right move's slti v0,s2,2 / addu s2,s2,v0: in Season (0x8028B998 == 2) no icon goes right of the
+        //    middle, so the CPU's side stays closed and two humans is the most.
+        //  - coop_init, over guScaleF (0x8001D710, which nothing calls), called at 0x802637D8 in the Season setup
+        //    (main 0x8026376C) in place of a lui at,0x802F that repeats the one at 0x802637D0: Controller Select's
+        //    own state (0x802942A0 port per slot, 0x8029429C taken slots, 0x802942B0 position per port) as if it
+        //    had run with player 1's controller (s0) alone on the left. The delay slot is the game's own store.
+        // t0-t2 are free at both calls (func_80265BBC never uses t1/t2 and sets t0 before use; ra is saved).
+        // And before the game, as in the app: coop_cs, over alAudioFrame (0x8001B35C; the game's audio runs on
+        // n_alAudioFrame), called at 0x802637A4 in place of the setup's jal 0x80248F58 (which it makes first). With
+        // two or more controllers found (0x800311F8), it makes the shutters (0x80261EBC) and runs Controller Select
+        // (CPU's side closed by coop_move), keeps a "go" with somebody on the left, closes the shutters again
+        // (0x80261CB4, as the setup had them: Go leaves them open, and then the kickoff is covered), then the clean
+        // slate again. coop_back, in
+        // the same cave, replaces coop_init's call at 0x802637D8: it writes that result back (humans and its copy,
+        // four players = 1, the slot table) after the setup wrote one player, or else jumps to coop_init. The source
+        // of all three stubs is tools/rom_picker/coop.asm.
+        if (opt("export_coop")) {
+            constexpr uint32_t gu_random[] = {0x3C038003, 0x8C63BBC0, 0x00031880, 0x24620002, 0x24630003, 0x00430018,
+                                              0x00001012, 0x00021082, 0x3C018003, 0x03E00008, 0xAC22BBC0, 0x00000000};
+            constexpr uint32_t gu_scale_f[] = {
+                0x27BDFFD0, 0xF7B40018, 0x4485A000, 0xF7B60020, 0x4486B000, 0xAFB00010, 0xF7B80028, 0x4487C000,
+                0xAFBF0014, 0x0C0072E0, 0x00808021, 0x3C013F80, 0x44810000, 0xE6140000, 0xE6160014, 0xE6180028,
+                0xE600003C, 0x8FBF0014, 0x8FB00010, 0xD7B80028, 0xD7B60020, 0xD7B40018, 0x03E00008, 0x27BD0030};
+            constexpr uint32_t coop_move[] = {
+                0x2A420002,  // slti  v0, s2, 2
+                0x3C088029,  // lui   t0, 0x8029
+                0x8D08B998,  // lw    t0, -0x4668(t0)   0x8028B998: game mode
+                0x24090002,  // addiu t1, zero, 2
+                0x15090002,  // bne   t0, t1, add       not Season: as before
+                0x00000000,
+                0x2A420001,  // slti  v0, s2, 1         Season: only from the left to the middle
+                0x03E00008,  // add: jr ra
+                0x02429021,  // addu  s2, s2, v0
+            };
+            constexpr uint32_t coop_init[] = {
+                0x3C088029,  // lui   t0, 0x8029
+                0x250842A0,  // addiu t0, t0, 0x42A0    0x802942A0: the port in each slot
+                0x2409FFFF,  // addiu t1, zero, -1
+                0xAD100000,  // sw    s0, 0(t0)         slot 0: player 1's controller
+                0xAD090004,  // sw    t1, 4(t0)         slots 1-3: nobody
+                0xAD090008,  // sw    t1, 8(t0)
+                0xAD09000C,  // sw    t1, 12(t0)
+                0x24090001,  // addiu t1, zero, 1
+                0xAD09FFFC,  // sw    t1, -4(t0)        0x8029429C: slot 0 taken
+                0xAD090010,  // sw    t1, 16(t0)        0x802942B0: every controller in the middle
+                0xAD090014,  // sw    t1, 20(t0)
+                0xAD090018,  // sw    t1, 24(t0)
+                0xAD09001C,  // sw    t1, 28(t0)
+                0x00105080,  // sll   t2, s0, 2
+                0x01485021,  // addu  t2, t2, t0
+                0x03E00008,  // jr    ra
+                0xAD400010,  // sw    zero, 16(t2)      but player 1's, on the left
+            };
+            // alAudioFrame's first 75 words (0x8001B35C), and coop_cs / coop_back / their result over them.
+            constexpr uint32_t al_audio_frame[] = {
+                0x27BDFFB8, 0xAFB20028, 0x3C128003, 0x8E52BB90, 0xAFB7003C, 0x0080B821, 0xAFBE0040, 0x00A0F021,
+                0xAFB3002C, 0x00E09821, 0xAFBF0044, 0xAFB60038, 0xAFB50034, 0xAFB40030, 0xAFB10024, 0xAFB00020,
+                0x8E420000, 0x02E0A021, 0x00C0A821, 0x14400003, 0xA7A0001C, 0x08006D36, 0xAFC00000, 0x02402021,
+                0x0C006D9E, 0x27A50018, 0x8E430020, 0xAE42001C, 0x00431023, 0x0053102A, 0x10400019, 0x00000000,
+                0x2410FFF0, 0x8E42001C, 0x8FA40018, 0x00501024, 0xAE42001C, 0x8C820008, 0x0040F809, 0x00000000,
+                0x02402021, 0x0C006D79, 0x00402821, 0x8FA60018, 0x8CC30010, 0x02402021, 0x27A50018, 0x00621821,
+                0x0C006D9E, 0xACC30010, 0x8E430020, 0xAE42001C, 0x00431023, 0x0053102A, 0x1440FFEA, 0x00000000,
+                0x8E42001C, 0x2403FFF0, 0x00431024, 0x1A60001E, 0xAE42001C, 0x3C160700, 0x8E510048, 0x0271102A,
+                0x54400001, 0x02608821, 0xAE960000, 0xAE800004, 0x8E500038, 0x24050006, 0x02A03021, 0x8E020008,
+                0x02719823, 0x0040F809, 0x02002021};
+            constexpr uint32_t coop_cs[] = {
+                // coop_cs (0x8001B35C)
+                0x27BDFFE8, 0xAFBF0014,              // frame, ra
+                0x0C0923D6, 0x00000000,              // jal 0x80248F58: what the call replaced
+                0x3C088002, 0xAD00B474,              // result = none
+                0x3C088003, 0x910811F8, 0x2D080002,  // controllers found (0x800311F8) < 2?
+                0x15000023, 0x00000000,              //   then out: as before
+                0x0C0987AF, 0x00000000,              // jal 0x80261EBC: the menus' background
+                0x0C099454, 0x00000000,              // jal 0x80265150: Controller Select
+                0x24080001, 0x14480012,              // not go: clean
+                0x3C08802F, 0x8D09A418,              // humans
+                0x312A0003, 0x1140000E,              // nobody on the left: clean
+                0x012A5826, 0x1560000C,              // anybody on the right: clean
+                0x3C088002, 0x2508B474,              // the result:
+                0x3C0A8003, 0x8D4BAD94, 0xAD0B0004,  //   the slot table
+                0x8D4BAD98, 0xAD0B0008, 0x8D4BAD9C, 0xAD0B000C, 0x8D4BADA0, 0xAD0B0010,
+                0xAD090000,                          //   humans, last
+                0x0C09D06C, 0x24040001,              // clean: jal 0x802741B0 (1): drawing on, for
+                0x0C09872D, 0x00000000,              // jal 0x80261CB4: the shutters closed again, as the setup had them
+                0x0C09D06C, 0x00002021,              // jal 0x802741B0 (0): drawing off, as Controller Select left it
+                0x0C0968FB, 0x00000000,              // jal 0x8025A3EC
+                0x0C0923D6, 0x00000000,              // jal 0x80248F58
+                0x8FBF0014, 0x03E00008, 0x27BD0018,  // out
+                // coop_back (0x8001B41C)
+                0x3C088002, 0x2508B474, 0x8D090000,  // the result's humans
+                0x11200010,                          // none: coop_init
+                0x3C0A802F, 0xAD49A418, 0xAD4994E8,  // humans and its copy
+                0x3C0A8028, 0x240B0001, 0xAD4B3BE8,  // four players = 1
+                0x3C0A8003, 0x8D0B0004, 0xAD4BAD94,  // the slot table
+                0x8D0B0008, 0xAD4BAD98, 0x8D0B000C, 0xAD4BAD9C, 0x8D0B0010,
+                0x03E00008, 0xAD4BADA0,
+                0x080075C4, 0x00000000,              // j coop_init
+                0, 0, 0, 0, 0,                       // the result (0x8001B474): humans, then the slot table
+            };
+            static_assert(std::size(coop_move) <= std::size(gu_random) && std::size(coop_init) <= std::size(gu_scale_f));
+            static_assert(std::size(coop_cs) == std::size(al_audio_frame));
+            constexpr uint32_t move_vram = 0x8001D400, init_vram = 0x8001D710, cs_vram = 0x8001B35C,
+                               back_vram = 0x8001B41C;
+            struct Site { uint32_t vram, was, now; };
+            const Site sites[] = {
+                {0x80249928, 0x14430071, 0x10000071},           // bne v0,v1 -> b: the CPU's slots can join
+                {0x802497CC, 0x10430015, 0x00000000},           // beq v0,v1 -> nop: the join process starts
+                {0x80266090, 0x2A420002, Rom::jal(move_vram)},  // slti v0,s2,2 -> jal coop_move
+                {0x80266094, 0x02429021, 0x00000000},           // addu s2,s2,v0 -> nop (coop_move does it)
+                {0x802637D8, 0x3C01802F, Rom::jal(back_vram)},  // lui at,0x802F -> jal coop_back
+                {0x802637A4, 0x0C0923D6, Rom::jal(cs_vram)},    // jal 0x80248F58 -> jal coop_cs
+            };
+            bool known = true;
+            for (const Site& s : sites) known &= r.get(r.at(s.vram)) == s.was;
+            for (size_t i = 0; i < std::size(gu_random); i++) known &= r.get(r.at(move_vram) + 4 * i) == gu_random[i];
+            for (size_t i = 0; i < std::size(gu_scale_f); i++) known &= r.get(r.at(init_vram) + 4 * i) == gu_scale_f[i];
+            for (size_t i = 0; i < std::size(al_audio_frame); i++)
+                known &= r.get(r.at(cs_vram) + 4 * i) == al_audio_frame[i];
+            if (known) {
+                for (size_t i = 0; i < std::size(coop_move); i++) r.put(r.at(move_vram) + 4 * i, coop_move[i]);
+                for (size_t i = 0; i < std::size(coop_init); i++) r.put(r.at(init_vram) + 4 * i, coop_init[i]);
+                for (size_t i = 0; i < std::size(coop_cs); i++) r.put(r.at(cs_vram) + 4 * i, coop_cs[i]);
+                for (const Site& s : sites) r.put(r.at(s.vram), s.now);
+                done.push_back("Co-op Season");
+            }
+            else {
+                done.push_back("(Co-op Season left out: unknown ROM)");
+            }
+        }
         blitz::ExportRules e = blitz::export_rules();
         if (opt("export_clock") && e.play_clock > 0) {
             r.swap(A(0x8032C498), 0x24070005, Rom::imm(0x24070005, e.play_clock));
@@ -205,6 +348,7 @@ namespace {
             if (any) done.push_back("Realism rules");
         }
         if (!e.league_left_out.empty()) done.push_back("(" + e.league_left_out + " left out: app only)");
+        if (e.college_ot && opt("export_realism")) done.push_back("(college overtime left out: app only, the cart plays Blitz's)");
         bool codes = opt("export_codes") && (!e.flags.empty() || !e.flags_play.empty());
         bool home = opt("export_home") && e.home_field;
         if (codes || home) {
@@ -411,9 +555,10 @@ namespace {
         blitz_on_dma_done(ram.data(), ovl_rom_end, (int32_t)ovl_ram_end);
         const td::Store& st = td::store();
         // A league pak (2-30 teams): its teams over and over through the game's 31 slots (slot s holds team s mod n,
-        // as engine32.cpp does in the app), so whatever slot the game picks on its own is one of them.
+        // as engine32.cpp does in the app), so whatever slot the game picks on its own is one of them. A playoff
+        // league cart (Houston's 32-slot cart, for the season) repeats them through 32.
         const int have = (int)st.slots().size();
-        const bool league = !block && blitz::league_active() && have >= 2 && have < slots;
+        const bool league = blitz::league_active() && have >= 2 && have < slots;
         if (have < slots && !league) return "the teams aren't loaded";
         auto team_in = [&](int s) { return league ? s % have : s; };
         // Each league team's own slot: its highest (slots 22-30 are the ones the game's right-helmet list can name, so
@@ -487,7 +632,7 @@ namespace {
                 for (uint32_t i = 0; i < ladder_size; i++) ram_byte(ladder + i) = kept_ladder[i];
             if (league && sg.seg == td::original::Segment::OvlB)
                 for (uint32_t i = 0; i < ladder_done_size; i++) ram_byte(ladder_done + i) = kept_done[i];
-            if (block && sg.seg == td::original::Segment::Main) {
+            if (block && !league && sg.seg == td::original::Segment::Main) {
                 // The 1-player CPU ladder (main 0x802AB0E0: 9 tiers of 4, -1 ended): Houston joins the last, with Denver.
                 constexpr uint32_t last_tier = 0x802AB0E0 + 8 * 0x14;
                 auto word = [&](uint32_t a) -> uint32_t {
@@ -604,6 +749,290 @@ namespace {
         return true;
     }
 
+    // A league pak's playoff on the cart (docs/PLAYOFF_MODE.md 3b): the 32-slot cart (the league's teams repeated
+    // through the slots, each team's own slot its highest, as export_store) with the cart season in Playoffs only.
+    // A single-elimination bracket of 2-32 seeds ("cfp12", "single<N>", re-seeded "single<N>r"): the top seeds rest in
+    // the first round, the standard bracket order, the better seed at home (src/cart/season.c bracket_games); up to 5
+    // rounds, weeks 17-21. Two-group formats ("nfl14", "nfl12") stay in the app; why says so.
+    struct PlayoffCart {
+        int kind = CS_PLAYOFFS_OFF;
+        std::string why;                  // with kind off: why the cart has no Playoffs ("" if the pak has none)
+        std::vector<int> field;           // the seeds' own slots, 1 seed first
+        bool reseed = false;              // "single<N>r": after each round the best seed left hosts the worst
+        int first_week = 0;               // the first round's week (17-21; the final is always 21)
+        std::array<std::string, 5> week;  // weeks 17-21's names
+        const std::string& name(int w) const { return week[(size_t)(w - (CS_TOTAL_WEEKS - 5))]; }
+    };
+    PlayoffCart playoff_cart(int have) {
+        PlayoffCart pc;
+        const blitz::LeaguePlayoff* lp = blitz::league_playoff();
+        if (lp == nullptr) return pc;
+        const std::string& f = lp->format;
+        const int n = (int)lp->seeds.size();
+        int size = -1;
+        if (f == "cfp12") size = 12;
+        else if (f.size() > 6 && f.size() <= 9 && f.compare(0, 6, "single") == 0) {
+            pc.reseed = f.back() == 'r';
+            const std::string digits = f.substr(6, f.size() - 6 - (pc.reseed ? 1 : 0));
+            if (!digits.empty() && digits.size() <= 2 && std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; }))
+                size = std::atoi(digits.c_str());
+        }
+        if (size < 0) { pc.why = "its " + f + " playoff isn't on carts (carts play one bracket: cfp12, single<N> or single<N>r)"; return pc; }
+        if (size != n) { pc.why = "its " + f + " playoff lists " + std::to_string(n) + " seeds"; return pc; }
+        if (n < 2 || n > CS_FIELD) { pc.why = "carts hold a playoff of 2-32 teams (this one has " + std::to_string(n) + ")"; return pc; }
+        // Season sits after Tournament in the game's menu, so the cart shows both.
+        if (!blitz::league_plays_mode(1)) { pc.why = "a cart's Playoffs need Tournament in the pak's modes"; return pc; }
+        for (const std::string& id : lp->seeds) {
+            int t = blitz::league_team_index(id);
+            if (t < 0 || t >= have) { pc.why = "its playoff seeds " + id + ", not one of its teams"; return pc; }
+            pc.field.push_back(t + have * ((CS_TEAMS - 1 - t) / have));  // export_store's home_slot over 32
+        }
+        int rounds = 0;
+        while ((1 << rounds) < n) rounds++;
+        pc.first_week = CS_TOTAL_WEEKS - rounds;
+        // The pak's names, first round first, onto the weeks the rounds are played; generic ones for the rest (a
+        // bracket of 9-32 opens with a "First Round").
+        static const char* const names[] = {"First Round", "Second Round", "Quarterfinals", "Semifinals", "Championship"};
+        for (int w = CS_TOTAL_WEEKS - 5; w < CS_TOTAL_WEEKS; w++) {
+            size_t i = (size_t)(w - pc.first_week);
+            pc.week[(size_t)(w - (CS_TOTAL_WEEKS - 5))] = w >= pc.first_week && i < lp->rounds.size() ? lp->rounds[i]
+                                                          : w == pc.first_week && w <= CS_REGULAR_WEEKS ? names[0]
+                                                                                                         : names[w - (CS_TOTAL_WEEKS - 5)];
+        }
+        pc.kind = CS_PLAYOFFS_BRACKET;
+        return pc;
+    }
+
+    // The season's code (lean: Lite: Season's, else Full's) as bytes, and appending it for the loader (cart32.asm).
+    std::vector<uint8_t> season_code(bool lean) {
+        std::vector<uint8_t> code;
+        if (lean) for (uint32_t w : cart_season_lean) for (int k = 0; k < 4; k++) code.push_back((uint8_t)(w >> (24 - 8 * k)));
+        else for (uint32_t w : cart_season_pak) for (int k = 0; k < 4; k++) code.push_back((uint8_t)(w >> (24 - 8 * k)));
+        return code;
+    }
+    void append_season(std::vector<uint8_t>& rom, const std::vector<uint8_t>& code, bool lean) {
+        uint32_t at = (uint32_t)((rom.size() + 15) & ~size_t(15));
+        rom.resize(at, 0);
+        rom.insert(rom.end(), code.begin(), code.end());
+        rom.resize((rom.size() + 15) & ~size_t(15), 0);
+        Rom r{rom};
+        r.put(r.at(rom_cart32_season), at);
+        r.put(r.at(rom_cart32_season) + 4, lean ? cart_season_lean_vram : cart_season_pak_vram);
+        r.put(r.at(rom_cart32_season) + 8, (uint32_t)code.size());
+    }
+
+    // Lines of at most `width` characters, at most `most` of them (the game's message boxes).
+    std::vector<std::string> wrap(const std::string& text, size_t width, size_t most) {
+        std::vector<std::string> out;
+        std::string line, word;
+        auto flush = [&] {
+            if (word.empty()) return;
+            if (!line.empty() && line.size() + 1 + word.size() > width) { out.push_back(line); line.clear(); }
+            line += (line.empty() ? "" : " ") + word;
+            word.clear();
+        };
+        for (char c : text) { if (c == ' ') flush(); else word += c; }
+        flush();
+        if (!line.empty()) out.push_back(line);
+        if (out.size() > most) out.resize(most);
+        return out;
+    }
+
+    // A playoff cart's words in ovl_b (the season's messages and the champion's rating screens) and main (Season's
+    // menu name and help): the rounds' names instead of the NFL's. Only shown in Season, which the cart offers only
+    // once its season is in (the boot patches), so a Full cart without an Expansion Pak never shows them. The new
+    // strings go where the old ones were (only strings no other pointer names). Returns false if nothing changed.
+    bool install_playoff_words(std::vector<uint8_t>& rom, const PlayoffCart& pc) {
+        Rom r{rom};
+        // The game's messages are by week: won week 17 (2, the NFL's "made the playoffs", free in a bracket), 18 (3),
+        // 19 (5), 20 (6); the final's (8, 10); a bye (9) is first-round only, on to the next week.
+        const std::string &r2 = pc.name(19), &r3 = pc.name(20), &fin = pc.name(21);
+        const std::string& after_bye = pc.name(std::min(pc.first_week + 1, CS_TOTAL_WEEKS - 1));
+        struct Table { uint32_t at; int entries; };
+        // titles [11], lines [11][5], the rating screens (900 and up [4][4], under [5][8])
+        const Table titles{0x8032EA10, 11}, lines{0x8032EA3C, 55}, high{0x8032EB28, 16}, low{0x8032EB78, 40};
+        std::map<uint32_t, std::optional<std::string>> now;  // pointer word (vram) -> its new string (nullopt: none)
+        auto message = [&](int m, const std::string& title, const std::string& text) {
+            now[titles.at + 4 * (uint32_t)m] = title;
+            std::vector<std::string> l = wrap(text, 34, 5);
+            for (int k = 0; k < 5; k++)
+                now[lines.at + 4 * (uint32_t)(m * 5 + k)] = k < (int)l.size() ? std::optional<std::string>(l[(size_t)k]) : std::nullopt;
+        };
+        message(1, "Not In The Field", "Sorry, your team is not in the playoff field. Play each round to see who wins.");
+        if (pc.first_week < CS_REGULAR_WEEKS)
+            message(2, pc.name(18), "Great Victory!  Your team advances to the " + pc.name(18) + ".  The competition "
+                                    "gets tougher the closer you get to the " + fin + ".  Good Luck!");
+        message(3, r2, "Great Victory!  Your team advances to the " + r2 + ".  The competition gets tougher the closer "
+                       "you get to the " + fin + ".  Good Luck!");
+        message(5, r3, "Congratulations!  Your team is going to the " + r3 + "!  Only four teams are still alive in "
+                       "their quest for the title.  Be prepared!");
+        message(6, fin, "Congratulations!  Your team is headed for the " + fin + "!  Do you have what it takes to "
+                        "bring home the trophy?  Good Luck!");
+        message(7, "Eliminated", "Tough luck.  You have been eliminated from the playoffs.  You need to play better "
+                                 "than that to win it all.");
+        message(8, fin.size() <= 13 ? "Lost The " + fin : std::string("So Close"),
+                "Ouch!  You were so close!  You don't have the skills to win the Big Game!  To win the " + fin +
+                ", you had better practice harder.");
+        message(9, "Bye Week", "Because of your high seed, your team has been awarded a bye.  You automatically "
+                               "advance to the " + after_bye + ".");
+        message(10, fin, "You have proven to be a strong player.  However, to win the " + fin + " you need to be one "
+                         "of the best players of all time.  Are you ready for this challenge?");
+        now[high.at + 4 * 1] = "You have won the " + fin + "!";
+        const char* const won[] = {"you have won the", nullptr, "withstood the pressure", "of the playoffs. You",
+                                   "are a great New Blitz 2027", "game player.", nullptr};
+        for (int k = 0; k < 7; k++) now[low.at + 4 * (uint32_t)(k + 1)] = won[k] ? std::optional<std::string>(won[k]) : std::nullopt;
+        now[low.at + 4 * 2] = fin + "! You";
+        now[low.at + 4 * 8] = std::string("However, your playoff");
+        now[low.at + 4 * 17] = std::string("a playoff rating of 90.0");
+
+        // ovl_b's strings: where each starts and how long it is; which pointers name it.
+        auto rom_of = [](uint32_t v) { return Rom::ovl_b(v); };
+        auto in_ovl_b = [](uint32_t v) { return v >= 0x802EFE70 && v < 0x8033B5B0; };
+        std::map<uint32_t, std::vector<uint32_t>> named;  // string -> the table words that name it
+        for (const Table& t : {titles, lines, high, low})
+            for (int i = 0; i < t.entries; i++) {
+                uint32_t w = t.at + 4 * (uint32_t)i, v = r.get(rom_of(w));
+                if (v != 0 && !in_ovl_b(v)) return false;  // not this game's tables
+                if (v != 0) named[v].push_back(w);
+            }
+        // Room: a string all of whose names change, and no other word in ovl_b's or main's data names it.
+        std::vector<std::pair<uint32_t, uint32_t>> room;  // (vram, bytes)
+        for (const auto& [v, ws] : named) {
+            if (!std::all_of(ws.begin(), ws.end(), [&](uint32_t w) { return now.count(w) != 0; })) continue;
+            bool elsewhere = false;
+            for (size_t o = 0x2FC20; o + 4 <= 0x129A90 && !elsewhere; o += 4)
+                if (r.get(o) == v && std::find(ws.begin(), ws.end(), o >= 0xDE350 ? 0x802EFE70 + (uint32_t)(o - 0xDE350) : 0u) == ws.end())
+                    elsewhere = true;
+            if (elsewhere) continue;
+            size_t o = rom_of(v), e = o;
+            while (e < rom.size() && rom[e] != 0) e++;
+            e++;
+            while (e < rom.size() && (e - rom_of(0x802EFE70)) % 4 != 0 && rom[e] == 0) e++;  // its padding to the next word
+            room.emplace_back(v, (uint32_t)(e - o));
+        }
+        // Strings side by side make one room (std::map: in address order).
+        for (size_t i = 1; i < room.size();)
+            if (room[i - 1].first + room[i - 1].second == room[i].first) { room[i - 1].second += room[i].second; room.erase(room.begin() + (long)i); }
+            else i++;
+        // Longest first, each into the first room with space (a string already placed is named again); all or nothing.
+        std::vector<std::pair<uint32_t, std::string>> todo;
+        for (const auto& [w, t] : now) if (t) todo.emplace_back(w, *t);
+        std::stable_sort(todo.begin(), todo.end(), [](const auto& a, const auto& b) { return a.second.size() > b.second.size(); });
+        std::vector<std::pair<uint32_t, uint32_t>> left = room;
+        std::map<uint32_t, uint32_t> put;  // table word -> the string's vram
+        std::map<std::string, uint32_t> placed;
+        for (const auto& [w, t] : todo) {
+            if (auto p = placed.find(t); p != placed.end()) { put[w] = p->second; continue; }
+            auto it = std::find_if(left.begin(), left.end(), [&](const auto& c) { return c.second >= t.size() + 1; });
+            if (it == left.end()) {
+                fprintf(stderr, "[export] playoff words: no room for \"%s\"\n", t.c_str());
+                return false;
+            }
+            put[w] = placed[t] = it->first;
+            it->first += (uint32_t)t.size() + 1;
+            it->second -= (uint32_t)t.size() + 1;
+        }
+        for (const auto& [v, n] : room) std::fill(rom.begin() + (long)rom_of(v), rom.begin() + (long)(rom_of(v) + n), 0);
+        for (const auto& [w, t] : now) {
+            uint32_t v = t ? put[w] : 0;
+            if (t) std::copy(t->begin(), t->end(), rom.begin() + (long)rom_of(v));
+            r.put(rom_of(w), v);
+        }
+        // main: Season's name ("PLAYOFF" in "SEASON"'s 8 bytes; install_league_menu blanks it, the boot patches put
+        // the P back) and its help ("... play through the whole bracket ...").
+        const std::pair<uint32_t, std::pair<const char*, const char*>> texts[] = {
+            {0x802ABA0C, {"SEASON\0", "PLAYOFF"}}, {0x802ABC3C, {"through an", "through the"}},
+            {0x802ABC34, {"entire", "whole"}}, {0x802ABC28, {"NFL season", "bracket"}}};
+        for (const auto& [v, ft] : texts) {
+            size_t o = r.at(v), room_n = 0;
+            while (rom[o + room_n] != 0) room_n++;
+            while (rom[o + room_n] == 0 && room_n < 16) room_n++;  // its padding
+            if (std::string((const char*)&rom[o]) != ft.first || strlen(ft.second) + 1 > room_n) continue;
+            std::fill(rom.begin() + (long)o, rom.begin() + (long)(o + strlen(ft.first)), 0);
+            std::copy(ft.second, ft.second + strlen(ft.second), rom.begin() + (long)o);
+        }
+        fprintf(stderr, "[export] playoff words: %zu strings in %zu old ones' room\n", todo.size(), room.size());
+        return true;
+    }
+
+    // The cart season in Playoffs only for a league pak's playoff (pc): no regular season (every week empty), the
+    // teams' slots in 8 dummy divisions of 4 (the screens want them), the field and its bracket, the rounds' names, and
+    // the boot patches that turn Season on (as PLAYOFF), the VS banner's and the season menu's round names.
+    bool install_cart_playoffs(std::vector<uint8_t>& rom, bool lean, const PlayoffCart& pc) {
+        if (pc.kind == CS_PLAYOFFS_OFF) return false;
+        std::vector<uint8_t> code = season_code(lean);
+        const size_t lg = 0x40;  // the league block (src/cart/link.ld)
+        auto put32 = [&](size_t o, uint32_t v) { for (int k = 0; k < 4; k++) code[lg + o + (size_t)k] = (uint8_t)(v >> (24 - 8 * k)); };
+        auto put8 = [&](size_t o, uint8_t v) { code[lg + o] = v; };
+        auto text = [&](size_t o, size_t room, const std::string& t) {
+            for (size_t i = 0; i < room; i++) put8(o + i, i + 1 < room && i < t.size() ? (uint8_t)t[i] : 0);
+        };
+        put32(offsetof(CartLeague, magic), CS_LEAGUE_MAGIC);
+        put32(offsetof(CartLeague, team_table), blitz::engine32::cart::table_at(0));
+        for (int k = 0; k < CS_TEAMS; k++) put8(offsetof(CartLeague, members) + (size_t)k, (uint8_t)k);
+        for (int w = 0; w < CS_REGULAR_WEEKS; w++) put8(offsetof(CartLeague, games) + (size_t)w, 0);
+        const int n = (int)pc.field.size();
+        for (int d = 0; d < CS_DIVISIONS; d++) {  // the standings menu: the seeds by fours
+            int lo = d * 4 + 1, hi = std::min(n, d * 4 + 4);
+            text(offsetof(CartLeague, div_names) + (size_t)d * 12, 12,
+                 lo > n ? "" : lo == hi ? "SEED " + std::to_string(lo) : "SEEDS " + std::to_string(lo) + "-" + std::to_string(hi));
+        }
+        for (int w = 0; w < CS_TOTAL_WEEKS; w++)
+            text(offsetof(CartLeague, week_names) + (size_t)w * 14, 14, w < pc.first_week ? pc.name(pc.first_week) : pc.name(w));
+        put8(offsetof(CartLeague, playoffs), (uint8_t)pc.kind);
+        put8(offsetof(CartLeague, first_week), (uint8_t)pc.first_week);
+        put8(offsetof(CartLeague, field_n), (uint8_t)n);
+        put8(offsetof(CartLeague, reseed), pc.reseed ? 1 : 0);
+        put8(offsetof(CartLeague, repeat), (uint8_t)blitz::league_team_count());  // New Season: a team's own slot
+        for (int i = 0; i < CS_FIELD; i++) put8(offsetof(CartLeague, field) + (size_t)i, i < n ? (uint8_t)pc.field[(size_t)i] : 0xFF);
+        // The standard bracket order of the first round's places (1 16 8 9 4 13 ... for 16), a seed past the field a bye.
+        std::vector<int> order{1};
+        while ((int)order.size() < (1 << (CS_TOTAL_WEEKS - pc.first_week))) {
+            std::vector<int> next;
+            const int p = 2 * (int)order.size();
+            for (int s : order) { next.push_back(s); next.push_back(p + 1 - s); }
+            order = next;
+        }
+        for (int i = 0; i < CS_FIELD; i++)
+            put8(offsetof(CartLeague, line) + (size_t)i, i < (int)order.size() && order[(size_t)i] <= n ? (uint8_t)(order[(size_t)i] - 1) : 0xFF);
+        for (int w = CS_TOTAL_WEEKS - 5; w < CS_TOTAL_WEEKS; w++)
+            text(offsetof(CartLeague, vs_names) + (size_t)(w - (CS_TOTAL_WEEKS - 5)) * 24, 24, std::string("\x1b%dj\x1b%dc") + pc.name(w));
+        // Main's words, checked against the ROM (or, for the VS banner, the season's own main patch) when the cart
+        // boots with its season: the menu's last mode Season (install_league_menu stops at Tournament), Season's
+        // name back, the VS banner's round, the season menu's header "<team> in the <round>", and the Controller
+        // Pak list's line without the week.
+        Rom r{rom};
+        // The season's screens call slots 19 and 20 "NY Giants" and "NY Jets" (the game's two New Yorks, ovl_b's
+        // schedule and results): a league's teams there go by their own names.
+        const std::pair<uint32_t, uint32_t> new_york[] = {{0x803015AC, 0x24020013}, {0x803015B4, 0x24020014}, {0x80301688, 0x24170013},
+                                                          {0x8030168C, 0x24160014}, {0x80301B70, 0x24090013}, {0x80301B78, 0x24080014},
+                                                          {0x80301BC0, 0x24080013}, {0x80301BC8, 0x24090014}};
+        for (const auto& [v, w] : new_york)
+            if (r.get(Rom::ovl_b(v)) == w) r.put(Rom::ovl_b(v), (w & 0xFFFF0000u) | 0x7F);
+        const uint32_t vs = lean ? cart_season_lean_vs_round : cart_season_pak_vs_round;
+        const uint32_t header = lean ? cart_season_lean_header_round : cart_season_pak_header_round;
+        const uint32_t boot[][3] = {
+            {0x80257074, Rom::imm(0x24020003, 1), Rom::imm(0x24020003, 2)},  // UP wraps to Season
+            {0x802570D0, Rom::imm(0x28420004, 2), Rom::imm(0x28420004, 3)},  // DOWN stops at it
+            {0x802ABA0C, 0x004C4159, 0x504C4159},                            // "PLAYOFF" ("\0LAY" -> "PLAY")
+            {0x8024B80C, 0x2CE20012, 0x2CE20000u | (uint32_t)std::min(pc.first_week, CS_REGULAR_WEEKS)},  // a 5-round
+                                                                             // bracket's week 17 is a round, not "week 18"
+            {0x8024B834, 0x2CE20015, 0x08000000u | ((vs >> 2) & 0x03FFFFFFu)},  // j cs_vs_round
+            {0x80259A04, 0x25080001, Rom::jal(header)},                      // jal cs_header_round
+            {0x802ABC90, r.get(r.at(0x802ABC90)), 0x20746865},               // " wee" -> " the"
+            {0x802ABC94, r.get(r.at(0x802ABC94)), 0x20257300},               // "k %d" -> " %s"
+            {0x802AC9DC, r.get(r.at(0x802AC9DC)), 0x7300696E},               // "s in" -> "s"
+        };
+        if (r.get(r.at(0x802ABC90)) != 0x20776565 || r.get(r.at(0x802ABC94)) != 0x6B202564 || r.get(r.at(0x802AC9DC)) != 0x7320696E)
+            return false;  // not this game's text
+        static_assert(std::size(boot) <= CS_BOOT_PATCHES);
+        put8(offsetof(CartLeague, boot_count), (uint8_t)std::size(boot));
+        for (size_t i = 0; i < std::size(boot); i++)
+            for (size_t k = 0; k < 3; k++) put32(offsetof(CartLeague, boot) + 12 * i + 4 * k, boot[i][k]);
+        append_season(rom, code, lean);
+        return true;
+    }
+
     // After patch_options (Choose CPU Opponent's reset may be at team select's start: ours goes on to it): the block's
     // code (team select over 32 in name order, the clash), in the ROM's copy of the block.
     void install_cart32_select(std::vector<uint8_t>& rom, uint32_t block_rom, const std::vector<int>& order) {
@@ -614,9 +1043,15 @@ namespace {
         uint32_t start = r.get(Rom::ovl_b(0x802F85E0));
         for (size_t i = 0; i < std::size(rom_cart32_code); i++) r.put(in_block(rom_cart32_vram) + 4 * i, rom_cart32_code[i]);
         r.put(in_block(rom_cart32_next), 0x80000000u | ((start & 0x03FFFFFFu) << 2));
-        for (size_t p = 0; p < order.size(); p++) {
-            rom[in_block(rom_cart32_order) + p] = (uint8_t)order[p];
-            rom[in_block(rom_cart32_pos) + (size_t)order[p]] = (uint8_t)p;
+        // ORDER: the N teams in name order (32, or a playoff league's teams by their own slots); POS: every slot's
+        // place, a league's repeats at their team's.
+        const size_t n = order.size();
+        rom[in_block(rom_cart32_n)] = (uint8_t)n;
+        for (size_t p = 0; p < n; p++) rom[in_block(rom_cart32_order) + p] = (uint8_t)order[p];
+        for (size_t slot = 0; slot < (size_t)blitz::engine32::teams; slot++) {
+            size_t p = 0;
+            while (p < n && (size_t)order[p] % n != slot % n) p++;
+            rom[in_block(rom_cart32_pos) + slot] = (uint8_t)(p < n ? p : 0);
         }
         r.put(Rom::ovl_b(0x802F85E0), Rom::jal(rom_cart32_reset));
         r.put(Rom::ovl_b(0x802F9B74), Rom::jal(rom_cart32_moved));
@@ -792,8 +1227,14 @@ namespace {
         // Houston on the cart when every site the 32-team cart changes is the game's; else the 31 teams. The 2026
         // season with every uniform set goes to the Expansion Pak (Full); with the 2026 home and away only, under the
         // cart32 block on any N64 (Lite: Season), whose heap is then smaller.
-        const bool league = blitz::league_active();  // a league pak: its teams through the 31 slots, no Houston, no Season
-        const bool houston = !league && opt("export_teams32") && cart32_ready(rom);
+        // A league pak: its teams through the 31 slots, no Houston, no Season; one with a playoff the cart can play,
+        // on Lite: Season or Full: through Houston's 32 slots, with the season in Playoffs only.
+        const bool league = blitz::league_active();
+        PlayoffCart pc;
+        if (league) pc = playoff_cart(blitz::league_team_count());
+        const bool cart32 = opt("export_teams32") && cart32_ready(rom);
+        const bool playoffs = league && pc.kind != CS_PLAYOFFS_OFF && opt("export_season") && cart32;
+        const bool houston = (!league || playoffs) && cart32;
         const bool every_set = opt("export_uniforms");
         const bool lean = houston && opt("export_season") && !every_set;
         // The file list a plain N64 keeps in its heap: only the files this kind of cart uses (game_init.cpp's order).
@@ -804,7 +1245,9 @@ namespace {
         bool season = false;
         if (houston) {
             install_cart32(rom, block, block_rom, lean);
-            if (opt("export_season")) season = install_cart_season(rom, lean);
+            if (playoffs) season = install_cart_playoffs(rom, lean, pc) && install_playoff_words(rom, pc);
+            else if (opt("export_season")) season = install_cart_season(rom, lean);
+            if (playoffs && !season) return "the playoff didn't fit this ROM";
         }
 #else
         // ovl_b's data in RDRAM word order (native 32-bit words: byte i of a word at (addr ^ 3)).
@@ -887,19 +1330,33 @@ namespace {
         }
 #endif
         std::vector<std::string> extras = patch_options(rom, abbrs);
+        std::vector<std::string> notes;  // said after the extras
 #if BLITZ_ENGINE_ORIGINAL
         if (houston) {
             install_cart32_select(rom, block_rom, order);
-            extras.push_back("Houston");
-            if (season) extras.push_back(lean ? "the 2026 season (32 teams, 8 divisions; no Expansion Pak needed)"
-                                              : "the 2026 season (32 teams, 8 divisions; with an Expansion Pak)");
-            extras.push_back("team select A-Z");
+            if (playoffs) {
+                const blitz::LeaguePlayoff* lp = blitz::league_playoff();
+                extras.push_back("team select over the league's " + std::to_string(blitz::league_team_count()) + " teams");
+                extras.push_back("Playoffs on the main menu (" + std::to_string(pc.field.size()) + "-team bracket, " +
+                                 (lean ? "no Expansion Pak needed" : "with an Expansion Pak") + (lp && !lp->title.empty() ? ": " + lp->title : "") + ")");
+            }
+            else {
+                extras.push_back("Houston");
+                if (season) extras.push_back(lean ? "the 2026 season (32 teams, 8 divisions; no Expansion Pak needed)"
+                                                  : "the 2026 season (32 teams, 8 divisions; with an Expansion Pak)");
+                extras.push_back("team select A-Z");
+            }
         }
         else if (install_order(rom, order)) extras.push_back(league ? "team select over the league's " + std::to_string(order.size()) + " teams" : "team select A-Z");
         if (league) {
             std::string modes = install_league_menu(rom);
-            if (!modes.empty()) extras.push_back(modes);
+            if (!modes.empty() && !playoffs) extras.push_back(modes);
             if (install_league_demo(rom, (int)order.size())) extras.push_back("an attract demo of two different teams");
+            // A playoff the cart doesn't play, or a kind without the season: say so (the app's Playoffs stay the app's).
+            if (!pc.why.empty()) notes.push_back("No Playoffs on the cart: " + pc.why + std::string(". It plays ") +
+                                                (blitz::league_plays_mode(1) ? "Arcade and Tournament." : "Arcade."));
+            else if (pc.kind != CS_PLAYOFFS_OFF && !playoffs)
+                notes.push_back("No Playoffs on this cart: Lite: Season or Full has them.");
         }
         int picker_sets = 0;
         if (opt("export_picker")) {
@@ -939,7 +1396,7 @@ namespace {
             std::string id = blitz::active_pack_id();
             for (char& c : id) c = (char)std::toupper((unsigned char)c);
             // BRANDING: exported ROM file names
-            name = "New Blitz " + id;
+            name = "New Blitz " + id + (kind == 0 ? " Full" : kind == 1 ? " Lite Season" : kind == 3 ? " Lite Arcade" : "");
         }
 #endif
         // Each export its own name (team): an emulator that has the last one open keeps it, and nothing is overwritten.
@@ -982,6 +1439,7 @@ namespace {
             for (size_t i = 0; i < extras.size(); i++) detail += (i ? ", " : "") + extras[i];
             detail += ".";
         }
+        for (const std::string& n : notes) detail += " " + n;
         fprintf(stderr, "[export] %s (%zu bytes, %d teams in 2026 uniforms)\n", out.string().c_str(), rom.size(), uniforms);
         last_path = out.string();
         if (reveal_it) blitz::reveal_in_file_browser(out);
@@ -1127,6 +1585,12 @@ namespace blitz {
         c.add_bool_option("export_realism", "Realism",
                           "Rules → Realism: first-down yards, kickoff touchback spot, two-point spot, extra points that "
                           "can miss, one overtime. On a cart these apply in Season too.", true);
+        // Not one of the shortcuts' (they leave it as it is, and it doesn't make Custom): off unless you turn it on.
+        c.add_bool_option("export_coop", "Co-op Season",
+                          "A friend joins your team in Season: with two controllers plugged in, Controller Select comes "
+                          "up before each game, or player 2 presses START mid-game, as in Arcade. Your side only; two "
+                          "players at most.",
+                          false);
         for (const char* id : {
 #if BLITZ_ENGINE_ORIGINAL
                  "export_teams32", "export_season", "export_uniforms",

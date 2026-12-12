@@ -84,6 +84,24 @@ namespace blitz {
         });
     }
 
+    // The champion screen's Share: the share sheet with the PNG and a line of text.
+    void share_image(const std::filesystem::path& png, const std::string& text) {
+        NSURL* url = clip_url(png.string());
+        NSString* words = [NSString stringWithUTF8String:text.c_str()];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIViewController* top = top_controller();
+            if (top == nil) return;
+            UIActivityViewController* sheet = [[UIActivityViewController alloc] initWithActivityItems:@[url, words] applicationActivities:nil];
+            UIPopoverPresentationController* pop = sheet.popoverPresentationController;
+            if (pop != nil) {
+                pop.sourceView = top.view;
+                pop.sourceRect = CGRectMake(CGRectGetMidX(top.view.bounds), CGRectGetMidY(top.view.bounds), 1, 1);
+                pop.permittedArrowDirections = 0;
+            }
+            [top presentViewController:sheet animated:YES completion:nil];
+        });
+    }
+
     void ios_share_clip(const std::string& path) {
         NSURL* url = clip_url(path);
         dispatch_async(dispatch_get_main_queue(), ^{

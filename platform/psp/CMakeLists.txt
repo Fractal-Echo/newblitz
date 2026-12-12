@@ -177,7 +177,7 @@ set(GAME_CLASSIC ${GAME}/content_pack.cpp ${GAME}/team_store.cpp ${GAME}/team_st
 # --make-kit, which merges the art into the kit's ROM; the EBOOT reads that ROM's file table instead (psp_artfs.cpp).
 set(GAME_MODERN
   ${GAME}/content_pack_tp.cpp ${GAME}/season32.cpp ${GAME}/adv_mode.cpp ${GAME}/adv_season.cpp ${GAME}/adv_save.cpp
-  ${GAME}/adv_engine.cpp ${GAME}/known_roms.cpp ${GAME}/team_select.cpp)
+  ${GAME}/adv_engine.cpp ${GAME}/adv_playoffs.cpp ${GAME}/playoff_bracket.cpp ${GAME}/known_roms.cpp ${GAME}/team_select.cpp)
 if(IS_MODERN)
   list(APPEND GAME_CLASSIC ${GAME_MODERN})
 endif()

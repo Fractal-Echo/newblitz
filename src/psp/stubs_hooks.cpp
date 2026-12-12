@@ -48,6 +48,13 @@ extern "C" uint32_t blitz_ws_draw_flags(uint8_t*, int32_t, uint32_t flags) { ret
 extern "C" int blitz_crew_wait(uint8_t*) { return 0; }
 // ---- season_pregame.cpp: no pre-game screen (no settings UI); PLAY plays at once ----
 extern "C" int blitz_season_pregame(uint8_t*, recomp_context*) { return 0; }
+// ---- season_coop.cpp: no Co-op Season (no settings UI) ----
+extern "C" void blitz_season_coop(uint8_t*, recomp_context*) {}
+extern "C" void blitz_season_cs(uint8_t*, recomp_context*) {}
+extern "C" void blitz_season_cs_move(uint8_t*, recomp_context*) {}
+extern "C" void blitz_season_join(uint8_t*, recomp_context*) {}
+// so a Season's team select keeps the Uniform Picker, the only place it has
+namespace blitz { bool season_team_pick(uint8_t*) { return false; } }
 
 // ---- ds_view.cpp: no drive summary ----
 extern "C" void blitz_ds_play(const char*, const char*, int, const char*, int, int, int, int, int, int, int) {}
@@ -56,6 +63,8 @@ extern "C" void blitz_ds_play(const char*, const char*, int, const char*, int, i
 extern "C" void blitz_autopilot_vs_screen(uint8_t*) {}
 extern "C" void blitz_autopilot_play_top(uint8_t*) {}
 extern "C" void blitz_autopilot_game_over(uint8_t*) {}
+extern "C" void blitz_playoff_game_over(uint8_t*) {}  // playoff.cpp (Playoffs: not on the PSP)
+extern "C" int blitz_playoff_vs(uint8_t*, recomp_context*) { return 0; }
 namespace blitz {
     bool autopilot_engaged() { return false; }
     void autopilot_team_select_frame() {}
@@ -134,6 +143,14 @@ namespace blitz {
     void tsbar_reset() {}
     void tsbar_frame(uint8_t*, recomp_context*) {}
     void tsbar_kickoff(uint8_t*, int32_t, int32_t) {}
+}
+
+// ---- playoff.cpp (Playoffs, an app-side bracket over Arcade games): not on the PSP ----
+namespace blitz {
+    void playoff_force_teams(uint8_t*) {}
+    int playoff_preview(uint8_t*, int) { return -1; }
+    int playoff_lock_move(uint8_t*, int, int) { return -1; }
+    bool playoff_watch_game(uint8_t*) { return false; }
 }
 
 #if BLITZ_MODERN

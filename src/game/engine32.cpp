@@ -37,7 +37,12 @@
 #include "season_pak.h"
 
 namespace blitz {
+    int playoff_lock_move(uint8_t* rdram, int side, int was);  // playoff.cpp: a locked cursor's next team, or -1
+}
+
+namespace blitz {
     bool original_game();  // adv_mode.cpp: Original 1999
+    std::string league_id();  // season_settings.cpp: League's pak id ("" the NFL)
     int uniform_live_2026(uint8_t* rdram);  // uniform_picker.cpp: Unpicked Uniforms 2026 into the live tables
     bool fs_register_file(const std::string& name, std::vector<uint8_t> data);  // art_dropin.cpp
     int32_t fs_file_index(const std::string& name);
@@ -289,7 +294,25 @@ namespace blitz {
 
 extern "C" {
     // The store into the game: every team's tables (after any change: a pack, a lineup, a crew).
+    // The season's rating screens (ovl_b strings) name the game: "NFL Blitz 2000" (14 characters) becomes "New Blitz 2027",
+    // in place, whichever League. Modern only; Original 1999 keeps the cartridge's words.
+    void blitz_e32_rename_text(uint8_t* rdram) {
+        if (blitz::original_game()) return;
+        static const char from[] = "NFL Blitz 2000", to[] = "New Blitz 2027";
+        const int n = (int)sizeof(from) - 1;
+        int hits = 0;
+        for (uint32_t a = 0x802EFE70u; a < 0x80340000u - (uint32_t)n; a++) {
+            if (MEM_B(0, (gpr)(int32_t)a) != 'N') continue;
+            int k = 0;
+            while (k < n && MEM_B((int32_t)k, (gpr)(int32_t)a) == from[k]) k++;
+            if (k < n) continue;
+            for (k = 0; k < n; k++) MEM_B((int32_t)k, (gpr)(int32_t)a) = to[k];
+            hits++;
+        }
+        if (hits) fprintf(stderr, "[text] ovl_b: %d \"NFL Blitz 2000\" strings now \"New Blitz 2027\"\n", hits);
+    }
     void blitz_e32_refresh(uint8_t* rdram) {
+        blitz_e32_rename_text(rdram);
         if (!ready()) return;
         if (count() == teams) {
             for (orig::Segment seg : {orig::Segment::OvlB, orig::Segment::Main, orig::Segment::OvlA}) orig::write(rdram, seg, td::store());
@@ -322,18 +345,33 @@ extern "C" {
     }
     void blitz_e32_on_ovl_a(uint8_t*) {}  // the moved tables aren't in the overlay: nothing to put back
 
-    // The game stepped s6 by one in its own 31-team order (up: s6 < 30 ? s6 + 1 : 0; down: s6 > 0 ? s6 - 1 : 30), or
-    // jumped (the list's first team): the step goes to the next team in ours.
-    int32_t blitz_v32_moved(uint8_t* rdram, int32_t side, int32_t s6) {
+    // The game stepped s6 by one slot for the stick or D-pad (its direction code at 0x4C($sp), the jump table at
+    // 0x803391A0: codes 1, 4, 5, 9 step down a slot, s6 > 0 ? s6 - 1 : 30, the row above; 2, 6, 8, 10 up, s6 < 30 ?
+    // s6 + 1 : 0, the row below): the step goes to the team above or below in ours, the order the rows show. The slot it
+    // stepped from is the one this list last stood on (cur), else the game's step undone. With a league pak a team is in
+    // several slots (slot % count), so a step in slots is no step in the list at all: from slot 0 (the list's start,
+    // the pak's first team) a step up landed on slot 30, a team from the middle of the list (1.1.0's CFP: Georgia → Miami).
+    int32_t blitz_v32_moved(uint8_t* rdram, int32_t side, int32_t s6, int32_t code) {
         (void)rdram;
         if (!ready() || side < 0 || side > 1) return s6;
-        int was = cur[side], d = 0;
-        if (was >= 0) d = s6 == (was < game_list - 1 ? was + 1 : 0) ? 1 : s6 == (was > 0 ? was - 1 : game_list - 1) ? -1 : 0;
-        cur[side] = d == 0 ? team_in(s6) : order[(size_t)((pos_of(was) + d + count()) % count())];
+        static const int8_t step_of[11] = {0, -1, 1, 0, -1, -1, 1, 0, 1, -1, 1};
+        const int d = code >= 1 && code <= 10 ? step_of[code] : 0;
+        auto game_step = [](int slot, int dir) { return dir < 0 ? (slot > 0 ? slot - 1 : game_list - 1) : (slot < game_list - 1 ? slot + 1 : 0); };
+        const int was = cur[side];
+        if (d == 0) {
+            cur[side] = team_in(s6);  // not a step (no direction): the slot's team
+        } else {
+            const int from = was >= 0 && game_step(was, d) == s6 ? was : d < 0 ? (s6 == game_list - 1 ? 0 : s6 + 1) : (s6 == 0 ? game_list - 1 : s6 - 1);
+            cur[side] = order[(size_t)((pos_of(team_in(from)) + d + count()) % count())];
+        }
+        // Playoffs: an armed bracket game's cursor steps between its two teams only (or stays on its one).
+        if (int locked = blitz::playoff_lock_move(rdram, side, was); locked >= 0) cur[side] = locked;
         return cur[side];
     }
     // A jump straight to a team (team_select_bar.cpp's Random Team): the list's cursor is there, so the next up / down
     // steps on from it in A-Z order.
+    // Also each list's start (opponent_select.cpp's hook as team select begins: s6 = 0, the first slot), so a list
+    // never steps from where the last team select left it.
     void blitz_v32_jumped(int32_t side, int32_t team) {
         if (side >= 0 && side <= 1) cur[side] = team;
     }
@@ -352,6 +390,11 @@ extern "C" {
         if (!credits_pass) return id;
         int32_t idx = blitz::fs_file_index("credits.wms");
         return idx >= 0 ? (int32_t)(0x0A000000u | (uint32_t)(idx + 1)) : id;
+    }
+    // The same screen function in the attract sequence is the licensed one (PLAYERS INC / nflplayers.com): a league pak
+    // that isn't the NFL skips it (the hook at 0x802F0614 returns at once; our credits page runs it with credits_pass).
+    int32_t blitz_e32_skip_licensed_screen() {
+        return !credits_pass && !blitz::original_game() && !blitz::league_id().empty() ? 1 : 0;
     }
     void ovl_b_func_802F0614(uint8_t* rdram, recomp_context* ctx);
     void blitz_e32_credits(uint8_t* rdram, recomp_context* ctx) {
@@ -378,14 +421,16 @@ extern "C" {
 #else
 #include <cstdint>
 extern "C" {
-    int32_t blitz_v32_moved(uint8_t*, int32_t, int32_t s6) { return s6; }
+    int32_t blitz_v32_moved(uint8_t*, int32_t, int32_t s6, int32_t) { return s6; }
     int32_t blitz_v32_row(uint8_t*, int32_t slot, int32_t) { return slot; }
     void blitz_v32_jumped(int32_t, int32_t) {}
     int32_t blitz_v32_count() { return 31; }
     int32_t blitz_e32_clash(uint8_t*) { return 0; }
     int32_t blitz_e32_list_name(int32_t team) { return team; }
     int32_t blitz_e32_screen_image(int32_t id) { return id; }
+    int32_t blitz_e32_skip_licensed_screen() { return 0; }
     void blitz_e32_refresh(uint8_t*) {}
+    void blitz_e32_rename_text(uint8_t*) {}
     void blitz_e32_on_ovl_b(uint8_t*) {}
     void blitz_e32_on_ovl_a(uint8_t*) {}
 }

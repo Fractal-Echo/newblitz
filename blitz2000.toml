@@ -316,6 +316,17 @@ text = "    blitz_cpu_fg_fake(rdram, ctx);"
 func = "ovl_a_func_8033067C"
 before_vram = 0x8033067C
 text = "    if (blitz_cpu_go_for_two(rdram, ctx)) return;"
+# A conversion with no human on its offense (Autopilot): play select's no-human shortcut (0x8032B7B4) would call
+# 803300E8 for both sides, which makes every conversion a two-point play; the full path asks 8033067C (0x8032CB4C)
+# and takes the free kick. 0x8032CB54: the game chart's answer, logged. Byte-identical in team+.
+[[patches.hook]]
+func = "ovl_a_func_8032B330"
+before_vram = 0x8032B7B4
+text = "    if (blitz_cpu_conversion_select(rdram)) goto L_8032B7E8;"
+[[patches.hook]]
+func = "ovl_a_func_8032B330"
+before_vram = 0x8032CB54
+text = "    blitz_cpu_conversion_answer(rdram, ctx);"
 # Settings → Rules → Autopilot Skill (src/game/autopilot.cpp, docs/AUTOPILOT.md): the drone (CPU skill) levels
 # 0x802EA548[2] at the skill function's common exit (ovl_a 0x80324660, every play). With no humans the game sets each
 # side to its own team's drone_base there (0x80324A58); while Autopilot plays, Even / Even + Catch-Up rewrite them.
@@ -433,10 +444,46 @@ before_vram = 0x80301E0C
 text = "    blitz_rules_play_ended(rdram); blitz_play_ended(rdram);"
 # Realism → Overtime (house_rules.cpp): at 0x80302128 the end of the 4th quarter or an overtime with the
 # score tied compares the quarter (v1) with 6, the 3rd overtime; equal ends the game as a tie.
+# 1 ends it tied now; -1 plays another period even at quarter 6 (college overtime, and no ties in playoff games).
 [[patches.hook]]
 func = "ovl_a_func_802FEF08"
 before_vram = 0x80302128
-text = "    if (blitz_rules_end_tied_game(rdram, (int32_t)ctx->r3)) ctx->r2 = ctx->r3;"
+text = "    { int ot_d = blitz_rules_end_tied_game(rdram, (int32_t)ctx->r3); if (ot_d > 0) ctx->r2 = ctx->r3; else if (ot_d < 0) ctx->r2 = ctx->r3 + 1; }"
+# Overtime (house_rules.cpp, src/game/college_ot.h; build/research/COLLEGE_OT.md): 0x80302300 is the new overtime period's
+# `play_type = kickoff` store after the coin toss (v0 = the side that would kick off; also the game-over path, phase 4):
+# college overtime places the first possession at the 25 (or the two-point play) and skips it.
+[[patches.hook]]
+func = "ovl_a_func_802FEF08"
+before_vram = 0x80302300
+text = "    if (blitz_ot_period_start(rdram, ctx)) goto L_80302304;"
+# Overtime: 0x802FFAB0 is the free extra point's path (the offense's play was the FREE kick: play select scored it); it
+# skips the play-end join. College overtime ends the possession here; nonzero: the other team's possession is placed
+# and play select's leftovers (its backdrop, which the kickoff would have cleared at 0x803000D4) are gone.
+[[patches.hook]]
+func = "ovl_a_func_802FEF08"
+before_vram = 0x802FFAB0
+text = "    if (blitz_ot_free_try(rdram, ctx)) goto L_80302304;"
+# Overtime: ovl_a 80302F80 (end of a period) has just stored quarter + 1 (0x80303050); past the 3rd overtime it stays 6.
+[[patches.hook]]
+func = "ovl_a_func_80302F80"
+before_vram = 0x80303054
+text = "    blitz_ot_quarter_step(rdram);"
+# Overtime: play select has picked its pages' kind (0x8033B120: 1 the try's, whose first slot is the FREE kick); a try
+# that must go for two (college, the 2nd overtime on) gets the offense's own pages.
+[[patches.hook]]
+func = "ovl_a_func_8032B330"
+before_vram = 0x8032C444
+text = "    blitz_ot_try_page(rdram);"
+# Overtime: the free extra point's box, its 2nd and 3rd lines ("TEAM n", "GET READY FOR KICKOFF"; a0 the string): college
+# overtime has no kickoff (house_rules.cpp blitz_ot_kick_text).
+[[patches.hook]]
+func = "ovl_a_func_8032B330"
+before_vram = 0x8032CF60
+text = "    ctx->r4 = blitz_ot_kick_text(rdram, (int32_t)ctx->r4, 1);"
+[[patches.hook]]
+func = "ovl_a_func_8032B330"
+before_vram = 0x8032CF90
+text = "    ctx->r4 = blitz_ot_kick_text(rdram, (int32_t)ctx->r4, 2);"
 # League Rules → Downs (house_rules.cpp; build/research/CFL_RULES_PLAN.md §2): a league pak's 3 downs. The game loop's
 # two turnover tests compare with the last down: 0x803015D8 (short of the marker: t2 = 4) and 0x80301794 (an
 # incompletion: the next down against v0 = 5). Every other test of "4th down" reads the down through blitz_down_seen,
@@ -572,7 +619,7 @@ text = "    ctx->r2 = (int32_t)blitz_pass_target(rdram, (int32_t)ctx->r18, (int3
 [[patches.hook]]
 func = "ovl_a_func_802FEF08"
 before_vram = 0x802FF684
-text = "    blitz_checkpoint_restore(rdram);"
+text = "    blitz_checkpoint_restore(rdram); blitz_ot_game_init(rdram);"
 [[patches.hook]]
 func = "ovl_a_func_802FEF08"
 before_vram = 0x802FF8E8
@@ -584,7 +631,7 @@ text = "    blitz_checkpoint_clear(rdram);"
 [[patches.hook]]
 func = "ovl_a_func_80303644"
 before_vram = 0x80303690
-text = "    blitz_checkpoint_clock(rdram, ctx);"
+text = "    blitz_checkpoint_clock(rdram, ctx); blitz_ot_clock(rdram, ctx);"
 # Onside Assist (src/game/onside_assist.cpp; Settings → Rules): the kickoff's onside decision (s0, from the kicking
 # human's switches as play select returned) before the loop masks it for the opening and second-half kickoffs (t3 | t2).
 # Same in vanilla and team+ (checked in build/RecompiledFuncs and build/tp/RecompiledFuncs).

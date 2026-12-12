@@ -33,7 +33,14 @@ because testers post it with their report.
 
     make BLITZ_CONTENT=public RELEASE=1 VERSION=<release> TESTER=1 app-modern win-modern android-modern
 
-(build/tester/build.sh does this with the Android release key from the Keychain.) The build number is the branch's
+`make release VERSION=<release>` builds and packages them too, after the release itself
+(tools/release/make_tester.sh; `RELEASE_NO_TESTER=1` skips them, `RELEASE_NO_ANDROID=1` leaves the APK out): the same
+commit with `TESTER=1`, the Android APK signed with the release key from the Keychain, into
+`build/release/<release>-tester1/` as `NewBlitz-v<release>-tester1-{macOS-arm64.zip,Windows-x64.zip,Android.apk}` and
+`SHA256SUMS`, scanned by tools/release_scan.sh (the `windows-symbols/` folder beside them is never uploaded). To redo
+only that part: `tools/release/make_tester.sh <release> [N]` (N = 2 for a second tester build of the same release;
+`RELEASE_SKIP_BUILD=1` repackages). It rebuilds the Mac, Windows and Android build folders, so run it after the
+release is packaged; it is never part of the GitHub release's upload. The build number is the branch's
 commit count, a little above the release's, so a tester isn't told to "update" to the release it's built from. On
 Android that also means going back to that same release needs an uninstall first (saves: Settings → Saves → Export
 first); the next release installs over it.

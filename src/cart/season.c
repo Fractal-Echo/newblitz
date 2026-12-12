@@ -78,6 +78,9 @@ typedef s32 (*ifn4)(s32, s32, s32, s32);
 typedef void (*fn5)(s32, s32, s32, s32, s32);
 typedef void (*fn6)(s32, s32, s32, s32, s32, s32);
 #define GAME(type, addr) ((type)(addr))
+/* Small over fast for what runs once a screen or a week (boot, the week, the screens' builders, the bracket); the
+ * tiebreakers (pick_at, order, record_of ...) stay -O2: they're the end-of-week and standings waits. */
+#define SMALL __attribute__((minsize))
 
 /* libultra */
 #define osWritebackDCache GAME(void (*)(void*, s32), 0x8001B8B0)
@@ -99,12 +102,10 @@ static int played(int w, int g) { return score_home(w, g) != 0xFF && score_away(
 static u32 stats_addr(int t) { return t == 31 ? REC_STATS31 : REC_STATS + 28u * (u32)t; }
 static u32 season_seed(void) { return (u32)rd32(REC_SEED); }
 
-typedef struct { s8 away, home; } Game;
-
 static int division_of[CS_TEAMS];
 static int conference_of_team(int t) { return division_of[t] / 4; }
 
-static void league_index(void) {
+SMALL static void league_index(void) {
     for (int d = 0; d < CS_DIVISIONS; d++)
         for (int k = 0; k < CS_DIVISION_SIZE; k++) division_of[LEAGUE->members[d][k] & 31] = d;
 }
@@ -118,12 +119,21 @@ typedef struct { s8 opp; u8 pf, pa, home; } Played;
 static Played played_of[CS_TEAMS][CS_REGULAR_WEEKS];
 static int played_count[CS_TEAMS];
 
+typedef struct { s8 away, home; } Game;
+typedef struct { u32 addr, old, now; } Patch;
+static int apply(const Patch* p, int n);
+__attribute__((noinline)) int games_of(int week, Game* games);
+#define BRACKET (LEAGUE->playoffs == CS_PLAYOFFS_BRACKET)
+
+/* The regular season's games (a bracket's: its rounds, for the seed list's records and the leaders). */
 static void build_table(void) {
     for (int t = 0; t < CS_TEAMS; t++) played_count[t] = 0;
-    for (int w = 0; w < CS_REGULAR_WEEKS; w++) {
-        for (int g = 0; g < LEAGUE->games[w] && g < CS_MAX_GAMES; g++) {
+    for (int w = 0; w < (BRACKET ? CS_TOTAL_WEEKS : CS_REGULAR_WEEKS); w++) {
+        Game games[CS_MAX_GAMES];
+        int n = games_of(w, games);
+        for (int g = 0; g < n; g++) {
             if (!played(w, g)) continue;
-            int a = LEAGUE->schedule[w][g][0], h = LEAGUE->schedule[w][g][1];
+            int a = games[g].away, h = games[g].home;
             if (a >= CS_TEAMS || h >= CS_TEAMS) continue;
             u8 sh = score_home(w, g), sa = score_away(w, g);
             if (played_count[a] < CS_REGULAR_WEEKS) played_of[a][played_count[a]++] = (Played){(s8)h, sa, sh, 0};
@@ -399,9 +409,15 @@ static int winner(Game g, u8 home, u8 away) { return home > away ? g.home : g.aw
 /* ---- the playoff bracket ---- */
 static int seed_at(int c, int i) { return rd8(REC_SEEDS + (u32)(c * CS_SEEDS + i)); }
 static int seeded(void) {
-    for (int c = 0; c < 2; c++)
-        for (int i = 0; i < CS_SEEDS; i++) if (seed_at(c, i) >= CS_TEAMS) return 0;
+    for (int i = 0; i < 2 * CS_SEEDS; i++) if (seed_at(0, i) >= CS_TEAMS) return 0;
     return 1;
+}
+/* Where t is in the field (a bracket's seeds, else the season's 14 seed bytes), else CS_FIELD. Small over fast. */
+__attribute__((noinline)) static int field_index(int t) {
+#pragma clang loop unroll(disable)
+    for (int i = 0; i < CS_FIELD; i++)
+        if ((BRACKET ? LEAGUE->field[i] : i < 2 * CS_SEEDS ? seed_at(0, i) : 0xFF) == t) return i;
+    return CS_FIELD;
 }
 static int seed_of(int c, int t) {
     for (int i = 0; i < CS_SEEDS; i++) if (seed_at(c, i) == t) return i;
@@ -422,7 +438,50 @@ static int winners_of(int round, int c, int* out) {
     return k;
 }
 
-static int playoff_games(int week, Game* games) {
+/* A bracket (Playoffs only): the field in the standard bracket order (LEAGUE->line, the export's), the better seed at
+ * home. Round k (week first_week + k) pairs the places left after round k - 1, two by two; a bye sends its partner
+ * on. Fixed, or re-seeded: after each round the places are the seeds left, best with worst. A round waits for the whole
+ * round before it. The places hold seeds (0 the best), so lower is better. */
+SMALL __attribute__((noinline)) static int bracket_games(int week, Game* games) {
+    int k = week - LEAGUE->first_week, size = 1 << (CS_TOTAL_WEEKS - LEAGUE->first_week);
+    if (k < 0) return 0;
+    s8 left[CS_FIELD];
+#pragma clang loop unroll(disable)
+    for (int i = 0; i < size; i++) left[i] = LEAGUE->line[i] < CS_FIELD ? (s8)LEAGUE->line[i] : -1;
+    for (int r = 0;; r++) {
+        int n = 0;
+#pragma clang loop unroll(disable)
+        for (int i = 0; i < size; i += 2) {
+            int a = left[i], b = left[i + 1];
+            if (a >= 0 && b >= 0) {
+                if (b < a) { int t = a; a = b; b = t; }
+                Game g = {(s8)LEAGUE->field[b], (s8)LEAGUE->field[a]};
+                int w = LEAGUE->first_week + r;
+                if (r == k) games[n] = g;
+                else if (!played(w, n)) return 0;
+                else if (winner(g, score_home(w, n), score_away(w, n)) != g.home) a = b;
+                n++;
+            }
+            left[i / 2] = (s8)(a >= 0 ? a : b);
+        }
+        if (r == k) return n;
+        size >>= 1;
+        if (LEAGUE->reseed) {
+            /* the seeds left in order (an insertion sort), then best with worst into the places */
+            s8 s[CS_FIELD];
+#pragma clang loop unroll(disable)
+            for (int i = 0; i < size; i++) {
+                int j = i, v = left[i];
+                for (; j > 0 && s[j - 1] > v; j--) s[j] = s[j - 1];
+                s[j] = (s8)v;
+            }
+#pragma clang loop unroll(disable)
+            for (int i = 0; i < size; i++) left[i] = s[i & 1 ? size - 1 - i / 2 : i / 2];
+        }
+    }
+}
+
+SMALL static int playoff_games(int week, Game* games) {
     int n = 0;
     if (week == WILDCARD) {
         for (int c = 0; c < 2; c++) {
@@ -457,13 +516,13 @@ static int playoff_games(int week, Game* games) {
 }
 
 /* The games of a week: the schedule, or the playoff round from the seeds and earlier results. */
-static int games_of(int week, Game* games) {
-    if (week < CS_REGULAR_WEEKS) {
+__attribute__((noinline)) int games_of(int week, Game* games) {
+    if (!BRACKET && week < CS_REGULAR_WEEKS) {
         int n = LEAGUE->games[week];
         for (int g = 0; g < n; g++) games[g] = (Game){(s8)LEAGUE->schedule[week][g][0], (s8)LEAGUE->schedule[week][g][1]};
         return n;
     }
-    return seeded() ? playoff_games(week, games) : 0;
+    return BRACKET ? bracket_games(week, games) : seeded() ? playoff_games(week, games) : 0;
 }
 
 /* ---- the game's season functions, replaced ---- */
@@ -471,7 +530,7 @@ static s32 cpu_skill_of(int t) { return rd32(LEAGUE->team_table + 0x64u * (u32)t
 
 /* ovl_b 802FBAAC: every team's CPU skill; from week 2 four random teams get 13 - skill; in the playoffs skill ramps up a
  * point a week (capped at 11). Seeded from the season and the week. */
-void cs_cpu_skill(void) {
+SMALL void cs_cpu_skill(void) {
     for (int t = 0; t < CS_TEAMS; t++) wr32(CPU_SKILL + 4u * (u32)t, cpu_skill_of(t));
     u32 week = rd8(REC_WEEK);
     if (week != 0) {
@@ -506,17 +565,20 @@ static u8 clamp_score(s32 s) { return (u8)(s < 0 ? 0 : s > 254 ? 254 : s); }
 
 /* Store sim slot 0 as the result of (week, game); in the regular season also the teams' running per-game stat
  * averages and the season highs, as the game does (ovl_b 802FE29C). */
-static void record(int week, int game, Game g) {
+SMALL static void record(int week, int game, Game g) {
     wr8(REC_RESULTS + (u32)(week * CS_MAX_GAMES + game) * 2, clamp_score(rd32(SIM_SLOT + 0x1C)));
     wr8(REC_RESULTS + (u32)(week * CS_MAX_GAMES + game) * 2 + 1, clamp_score(rd32(SIM_SLOT + 0x48 + 0x1C)));
-    if (week >= CS_REGULAR_WEEKS) return;
+    if (week >= CS_REGULAR_WEEKS && !BRACKET) return;
+    if (BRACKET) build_table();  /* Playoffs only: the leaders are the rounds' */
     for (int side = 0; side < 2; side++) {
         int team = side == 0 ? g.home : g.away;
         u32 block = SIM_SLOT + 0x48u * (u32)side;
         int n = 0;
-        for (int w = 0; w < CS_REGULAR_WEEKS; w++)
-            for (int k = 0; k < LEAGUE->games[w]; k++)
-                if ((LEAGUE->schedule[w][k][0] == team || LEAGUE->schedule[w][k][1] == team) && played(w, k)) n++;
+        if (BRACKET) n = played_count[team];
+        else
+            for (int w = 0; w < CS_REGULAR_WEEKS; w++)
+                for (int k = 0; k < LEAGUE->games[w]; k++)
+                    if ((LEAGUE->schedule[w][k][0] == team || LEAGUE->schedule[w][k][1] == team) && played(w, k)) n++;
         if (n == 0) continue;
         u32 st = stats_addr(team);
         float before = (float)(n - 1);
@@ -553,8 +615,8 @@ static int seed_of_user(void) {
 }
 
 /* The Super Bowl winner's season rating (ovl_b 80300BA4). */
-static void season_rating(int qlen) {
-    int user = rd8(REC), losses = 0, margin = 0, allowed = 0;
+SMALL static void season_rating(int qlen) {
+    int user = rd8(REC), losses = 0, margin = 0, allowed = 0, played_n = 0;
     for (int w = 0; w < CS_TOTAL_WEEKS; w++) {
         Game games[CS_MAX_GAMES];
         int n = games_of(w, games);
@@ -565,11 +627,14 @@ static void season_rating(int qlen) {
             allowed = (int)((float)allowed + (float)opp / ((float)qlen * 0.5f));
             if (own < opp) losses++;
             else margin += own - opp;
+            played_n++;
         }
     }
+    /* the game's averages are over the season's weeks; Playoffs only: over the user's games */
+    int per = LEAGUE->playoffs && played_n ? played_n : CS_TOTAL_WEEKS;
     float attempts = rdf(stats_addr(user) + 12), completions = rdf(stats_addr(user) + 8);
     int pct = attempts == 0.0f ? 0 : (int)((completions / attempts) * 100.0f);
-    s32 rating = GAME(ifn4, 0x80300FA0)(losses, margin / CS_TOTAL_WEEKS, allowed / CS_TOTAL_WEEKS, pct);
+    s32 rating = GAME(ifn4, 0x80300FA0)(losses, margin / per, allowed / per, pct);
     GAME(fn1, 0x8027BF50)((s32)0x80339FD8);
     GAME(fn5, 0x8027BF6C)((s32)0x80339FD8, 0, 0xFF, 0x7F, 0x8000);
     GAME(fn1, rating < 900 ? 0x80300858 : 0x8030052C)(rating);
@@ -581,7 +646,7 @@ static void message(u32 fn, s32 pad) { GAME(fn1, fn)(pad); }
 
 /* One week. Nested weeks are the rest of the playoffs, simulated after the user is out: no messages and no week++.
  * Returns 0 when the user's match was aborted. */
-static int run_week(s32 pad, int nested) {
+SMALL static int run_week(s32 pad, int nested) {
     int week = rd8(REC_WEEK);
     if (week >= SEASON_OVER) return 1;
     cs_cpu_skill();
@@ -602,7 +667,7 @@ static int run_week(s32 pad, int nested) {
     }
 
     int finish_from = -1;
-    if (week < CS_REGULAR_WEEKS) {
+    if (!BRACKET && week < CS_REGULAR_WEEKS) {
         if (!user_plays && show) message(0x803003AC, pad);
         if (week == CS_REGULAR_WEEKS - 1) {
             seed_playoffs();
@@ -626,10 +691,13 @@ static int run_week(s32 pad, int nested) {
             }
         }
         else if (!user_plays) {
-            if (week == WILDCARD && show) message(0x803003DC, pad); /* the top seed rests */
+            /* the top seed rests (a bracket: a bye); Playoffs only: the user's team isn't in the field */
+            if (week == (BRACKET ? LEAGUE->first_week : WILDCARD) && show)
+                message(field_index(user) < CS_FIELD ? 0x803003DC : 0x8030040C, pad);
         }
         else if (won) {
-            if (show) message(week == WILDCARD ? 0x8030048C : week == DIVISIONAL ? 0x803004CC : 0x803004EC, pad);
+            /* a bracket's fifth round from the end (week 17): message 2, which a bracket has no other use for */
+            if (show) message(week < WILDCARD ? 0x8030046C : week == WILDCARD ? 0x8030048C : week == DIVISIONAL ? 0x803004CC : 0x803004EC, pad);
         }
         else {
             if (show) message(0x8030042C, pad);
@@ -660,7 +728,7 @@ void cs_week_driver(s32* pad_ptr) {
 
 /* ovl_b 802FDEF4 (week, out): 18 entries {home, away, home score, away score, u16 flags}; games first, then byes (flag
  * 0x80), then empty entries. Undecided playoff games are {-1, -1, .., 0x401}. Returns 0 past the season. */
-s32 cs_build_week(s32 week, u32 out) {
+SMALL s32 cs_build_week(s32 week, u32 out) {
     if (week < 0 || week >= CS_TOTAL_WEEKS) return 0;
     league_index();
     u8 e[18][4];
@@ -680,18 +748,20 @@ s32 cs_build_week(s32 week, u32 out) {
         f[count++] = flag;
         busy |= 1u << games[g].home | 1u << games[g].away;
     }
-    if (week >= CS_REGULAR_WEEKS) {
+    if (week >= CS_REGULAR_WEEKS || BRACKET) {
         static const int round_games[] = {6, 4, 2, 1};
-        while (count < round_games[week - CS_REGULAR_WEEKS]) {
+        /* a bracket: round k has places >> (k + 1) games, less the first round's byes (places - N, the top seeds) */
+        int places = 1 << (CS_TOTAL_WEEKS - LEAGUE->first_week), k = week - LEAGUE->first_week;
+        int byes = BRACKET && k == 0 ? places - LEAGUE->field_n : 0;
+        while (count < (!BRACKET ? round_games[week - CS_REGULAR_WEEKS] : k < 0 ? 0 : (places >> (k + 1)) - byes)) {
             e[count][0] = e[count][1] = e[count][2] = e[count][3] = 0xFF;
             f[count++] = 0x401;
         }
-        if (week == WILDCARD && seeded()) {
-            for (int c = 0; c < 2; c++) {
-                e[count][0] = (u8)seed_at(c, 0);
-                e[count][1] = e[count][2] = e[count][3] = 0xFF;
-                f[count++] = 0x80;
-            }
+        if (!BRACKET && week == WILDCARD && seeded()) byes = 2;
+        for (int c = 0; c < byes; c++) {
+            e[count][0] = (u8)(BRACKET ? LEAGUE->field[c] : seed_at(c, 0));
+            e[count][1] = e[count][2] = e[count][3] = 0xFF;
+            f[count++] = 0x80;
         }
     }
     else {
@@ -705,18 +775,28 @@ s32 cs_build_week(s32 week, u32 out) {
     for (int i = 0; i < 18; i++) {
         u32 a = out + 6u * (u32)i;
         for (int k = 0; k < 4; k++) wr8(a + (u32)k, i < count ? e[i][k] : 0xFF);
-        *(volatile u16*)(a + 4) = i < count ? f[i] : 0;
+        u16 fl = i < count ? f[i] : 0;
+        wr8(a + 4, (u8)(fl >> 8));
+        wr8(a + 5, (u8)fl);
     }
     return 1;
 }
 
 /* ovl_b 802FEA74 (out, div): the division's 4 teams in standings order, 0x28 bytes each. */
-void cs_standings(u32 out, s32 div) {
+SMALL void cs_standings(u32 out, s32 div) {
     if (div < 0 || div >= CS_DIVISIONS) return;
     new_table();
-    const int* o = division_order(div);
-    for (int i = 0; i < CS_DIVISION_SIZE; i++) {
-        int t = o[i];
+    /* a bracket: the seed list, four to a "division" (the export names them); the last group's rows, as many as it
+     * has (the screen's row loop, ovl_b 802FF660, runs after this) */
+    const int* o = BRACKET ? 0 : division_order(div);
+    int rows = CS_DIVISION_SIZE;
+    if (BRACKET) {
+        rows = LEAGUE->field_n - div * 4 < 4 ? LEAGUE->field_n - div * 4 : 4;
+        Patch p = {0x802FF660, (u32)rd32(0x802FF660), 0x2A420000u | (u32)rows};
+        apply(&p, 1);
+    }
+    for (int i = 0; i < rows; i++) {
+        int t = BRACKET ? LEAGUE->field[div * 4 + i] : o[i];
         u32 e = out + 0x28u * (u32)i;
         Record recs[5] = {overall(t), record_of(t, K_HOME, 0), record_of(t, K_AWAY, 0), record_of(t, K_DIVISION, 0),
                           record_of(t, K_CONFERENCE, 0)};
@@ -734,10 +814,11 @@ void cs_standings(u32 out, s32 div) {
 
 /* The season record's reset (main 0x80263AEC, stubs.S): results unplayed, no seeds, team 31's stats zero (the
  * reset's 0xFF fill would be NaN), and a new coin-toss seed. */
-void cs_new_season(void) {
+SMALL void cs_new_season(void) {
     for (u32 a = REC_RESULTS; a < REC_RESULTS + CS_TOTAL_WEEKS * CS_MAX_GAMES * 2; a++) wr8(a, 0xFF);
     for (u32 a = REC_STATS31; a < REC_STATS31 + 28; a++) wr8(a, 0);
-    for (u32 a = REC_SEEDS; a < REC_SEEDS + 2 * CS_SEEDS; a++) wr8(a, 0xFF);
+#pragma clang loop unroll(disable)
+    for (u32 i = 0; i < 2 * CS_SEEDS; i++) wr8(REC_SEEDS + i, LEAGUE->playoffs ? LEAGUE->field[i] : 0xFF);
     wr32(REC_TAG, (s32)SEASON_TAG);
     wr32(REC_SEED, (s32)(count_register() * 0x9E3779B9u ^ 0x5EA5011u));
 }
@@ -747,11 +828,15 @@ static u32 div_name_ptrs[CS_DIVISIONS];
 static u32 week_name_ptrs[CS_TOTAL_WEEKS];
 
 /* ---- patches ---- */
-extern void cs_fix_leaders_a(void), cs_fix_leaders_b(void), cs_menu_pos(void), cs_schedule_column(void),
-    cs_new_season_tail(void);
+extern void cs_fix_leaders_a(void), cs_fix_leaders_b(void), cs_menu_pos(void), cs_schedule_column(void), cs_week_floor(void),
+    cs_new_season_tail(void), cs_week_start(void);
+_Static_assert(__builtin_offsetof(CartLeague, first_week) == 0x451, "stubs.S cs_week_start reads the league block +0x451");
+_Static_assert(__builtin_offsetof(CartLeague, repeat) == 0x58C, "stubs.S cs_week_start reads the league block +0x58C");
+_Static_assert(__builtin_offsetof(CartLeague, week_names) == 0x2DC, "stubs.S cs_header_round reads the league block +0x2DC");
+_Static_assert(__builtin_offsetof(CartLeague, vs_names) == 0x454, "stubs.S cs_vs_round reads the league block +0x454");
+_Static_assert(sizeof(CartLeague) <= 0x5C0, "the league block's room (cs_league_space)");
 void cs_ovl_b_loaded(s32 a0);
 
-typedef struct { u32 addr, old, now; } Patch;
 #define J(t) (0x08000000u | (((u32)(t) >> 2) & 0x03FFFFFFu))
 #define JAL(t) (0x0C000000u | (((u32)(t) >> 2) & 0x03FFFFFFu))
 #define HI(a) ((((u32)(a)) + 0x8000u) >> 16)
@@ -760,6 +845,9 @@ typedef struct { u32 addr, old, now; } Patch;
 
 static int apply(const Patch* p, int n) {
     int done = 0;
+#ifdef CART_HOST_TEST
+    return n * 0 + done;
+#endif
     for (int i = 0; i < n; i++) {
         volatile u32* w = (volatile u32*)p[i].addr;
         if (*w != p[i].old) continue;
@@ -776,9 +864,10 @@ static int ovl_b_count;
 
 static void add(Patch* list, int* n, u32 addr, u32 old, u32 now) { list[(*n)++] = (Patch){addr, old, now}; }
 
-static void build_ovl_b_patches(void) {
+SMALL static void build_ovl_b_patches(void) {
     Patch* p = ovl_b_patches;
     int n = 0;
+    const u32 nd = BRACKET ? (LEAGUE->field_n + 3u) / 4 : CS_DIVISIONS;  /* the standings menu: a seed list's groups of 4 */
     /* the four functions */
     add(p, &n, 0x802FBBE4, 0x27BDFFB0, J(cs_week_driver));
     add(p, &n, 0x802FBBE8, 0x00003021, NOP);
@@ -807,18 +896,19 @@ static void build_ovl_b_patches(void) {
                                                       * past its table they'd be garbage, a floating-point exception on
                                                       * hardware (cs_menu_pos sets the position anyway) */
     add(p, &n, 0x802FF480, 0x0C09E59C, JAL(cs_menu_pos));
-    add(p, &n, 0x802FF4AC, 0x2A220006, 0x2A220008);
+    add(p, &n, 0x802FF4AC, 0x2A220006, 0x2A220000 | nd);
     add(p, &n, 0x802FF4E4, 0x27A80038, 0x27A80040);
     add(p, &n, 0x802FF524, 0x27A40038, 0x27A40040);
     add(p, &n, 0x802FF660, 0x2A420006, 0x2A420004);
-    add(p, &n, 0x802FF6C0, 0x2A620006, 0x2A620008);
-    add(p, &n, 0x802FF6C8, 0x24130005, 0x24130007);
-    add(p, &n, 0x802FF6EC, 0x2A220006, 0x2A220008);
+    add(p, &n, 0x802FF6C0, 0x2A620006, 0x2A620000 | nd);
+    add(p, &n, 0x802FF6C8, 0x24130005, 0x24130000 | (nd - 1));
+    add(p, &n, 0x802FF6EC, 0x2A220006, 0x2A220000 | nd);
     /* schedule browser: weeks to the Super Bowl (22), team 31 */
     add(p, &n, 0x80301128, 0x28420015, 0x28420016);
     add(p, &n, 0x80301134, 0x24020014, 0x24020015);
     add(p, &n, 0x8032EC48, 0x0000001E, 0x0000001F); /* the browser's last team */
     add(p, &n, 0x8032EC4C, 0x00000014, 0x00000015); /* and last week */
+    add(p, &n, 0x80301420, 0x1840000D, JAL(cs_week_floor)); /* its first week New Season's */
     /* week results: week names, scores from the builder's entries, 16 rows of 14 px */
     add(p, &n, 0x803016C8, 0x3C078033, 0x3C070000u | HI(week_name_ptrs));
     add(p, &n, 0x803016D0, 0x8CE7EC50, 0x8CE70000u | LO(week_name_ptrs));
@@ -836,8 +926,12 @@ static void build_ovl_b_patches(void) {
     /* team schedule: 11 + 11 weeks per column, 16 games, 18 regular weeks, 22 in all, week names */
     add(p, &n, 0x80301AF8, 0x01099023, JAL(cs_schedule_column));
     add(p, &n, 0x80301C30, 0x2AA2000F, 0x2AA20010);
-    add(p, &n, 0x80301C3C, 0x2A820011, 0x2A820012);
-    add(p, &n, 0x80301C9C, 0x2A830011, 0x2A830012);
+    /* its rows from New Season's week (Playoffs only: the first round's, at the top: cs_schedule_column); a week's
+     * name always for the regular season or the first round, a playoff week's only for a game */
+    const u32 fw = LEAGUE->first_week, named = fw ? fw + 1 : CS_REGULAR_WEEKS;
+    add(p, &n, 0x803019F8, 0x0000A021, 0x24140000 | fw);
+    add(p, &n, 0x80301C3C, 0x2A820011, 0x2A820000 | named);
+    add(p, &n, 0x80301C9C, 0x2A830011, 0x2A830000 | named);
     add(p, &n, 0x80301CE0, 0x2A820015, 0x2A820016);
     add(p, &n, 0x80301C80, 0x3C078033, 0x3C070000u | HI(week_name_ptrs));
     add(p, &n, 0x80301C88, 0x8CE7EC50, 0x8CE70000u | LO(week_name_ptrs));
@@ -852,7 +946,7 @@ void cs_ovl_b_loaded(s32 a0) {
 
 /* Boot (tools/rom_picker/cart32.asm's loader, 8 MB only): the names for the screens, main's patches, and the hooks
  * that patch ovl_b each time it loads. */
-void cart_init(void) {
+SMALL void cart_init(void) {
     if (LEAGUE->magic != CS_LEAGUE_MAGIC) return;
     for (int d = 0; d < CS_DIVISIONS; d++) div_name_ptrs[d] = (u32)LEAGUE->div_names[d];
     for (int w = 0; w < CS_TOTAL_WEEKS; w++) week_name_ptrs[w] = (u32)LEAGUE->week_names[w];
@@ -862,15 +956,17 @@ void cart_init(void) {
         {0x8024B834, 0x2CE20014, 0x2CE20015}, /* the Super Bowl is week 22 */
         {0x802599BC, 0x2C420015, 0x2C420016}, /* season header: over after week 22 */
         {0x80263AEC, 0x8FBF0014, J(cs_new_season_tail)},
+        {0x80263BBC, 0xA020F6F1, JAL(cs_week_start)}, /* New Season's week = 0: 18 for Playoffs only */
         {0x80262774, 0x0C005040, JAL(cs_ovl_b_loaded)},
         {0x80262B34, 0x0C005040, JAL(cs_ovl_b_loaded)},
     };
     apply(main_patches, (int)(sizeof(main_patches) / sizeof(main_patches[0])));
+    apply((const Patch*)LEAGUE->boot, LEAGUE->boot_count);  /* a playoff cart's menu, VS banner and header */
 }
 
 #ifndef CART_HOST_TEST
-/* The league block, filled by Export ROM (cart_season.h CS_LEAGUE). */
-__attribute__((section(".league"), used)) u8 cs_league_space[0x5C0];
+/* The league block, filled by Export ROM (Lite: Season's at cart_season.h CS_LEAGUE). */
+__attribute__((section(".league"), used, aligned(8))) u8 cs_league_space[0x5C0];
 
 /* freestanding helpers the compiler may call */
 void* memset(void* d, int c, unsigned n) { u8* p = d; while (n--) *p++ = (u8)c; return d; }

@@ -34,6 +34,7 @@ namespace {
     bool context_up = false;
     recompui::Element* stack_box = nullptr;  // the cards' column (lifted over team select's bar)
     float stack_lift = 0.0f;
+    bool stack_top = false;  // this status goes up by the scoreboard, top right (post_status_top: overtime's notices)
     recompui::Element* card = nullptr;
     recompui::Element* content_box = nullptr;  // the panel itself, for taps
     recompui::Label* eyebrow = nullptr;
@@ -295,6 +296,28 @@ namespace {
 namespace blitz {
     std::string hint_token_glyph(const std::string& token, bool& glyph);  // hints.cpp
 
+    // Where the next status goes: the bottom right (every status), or the top right, up by the scoreboard (overtime's
+    // notices, house_rules.cpp: at the bottom right they covered the play pages' bottom-right slots, the team 2026-12-11).
+    // On a 16:9 screen the play pages' purple band is empty past the right team's logo; on the field the game's own
+    // score box is at the top left. Desktop only: a phone's toasts are at the top centre already.
+    void toast_place(bool top) {
+        if (context == recompui::ContextId::null()) build();
+        if (blitz::platform::touch_controls || top == stack_top || stack_box == nullptr) return;
+        stack_top = top;
+        context.open();
+        if (top) {
+            stack_box->unset_bottom();
+            stack_box->set_top(blitz::ui::px(24));
+            card->set_max_width(blitz::ui::px(340));
+        }
+        else {
+            stack_box->unset_top();
+            stack_box->set_bottom(blitz::ui::px(24) + stack_lift);
+            card->set_max_width(blitz::ui::px(420));
+        }
+        context.close();
+    }
+
     void toast_show(const std::string& message) {
         if (context == recompui::ContextId::null()) build();
         size_t colon = message.find(": ");
@@ -310,7 +333,7 @@ namespace blitz {
         // it was measured.
         const bool short_title = main.size() <= 24;
         title->set_white_space(short_title ? recompui::WhiteSpace::Nowrap : recompui::WhiteSpace::Normal);
-        card->set_min_width(short_title ? 0.0f : blitz::ui::px(420));
+        card->set_min_width(short_title ? 0.0f : blitz::ui::px(stack_top ? 340 : 420));
         context.close();
         if (!shown) {
             set_look(0.0f, 12.0f);
@@ -415,7 +438,7 @@ namespace blitz {
         // Team select's bar (team_select_bar.cpp) along the bottom: the cards (bottom right) sit above it.
         if (!blitz::platform::touch_controls) {
             float lift = team_select_bar_height();
-            if (lift != stack_lift && stack_box != nullptr) {
+            if (lift != stack_lift && stack_box != nullptr && !stack_top) {
                 stack_lift = lift;
                 context.open();
                 stack_box->set_bottom(blitz::ui::px(24) + lift);

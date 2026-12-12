@@ -28,6 +28,8 @@ namespace blitz {
         return std::exchange(pending_notice, std::string{});
     }
 
+    std::atomic<bool> status_top{false};  // the latest status goes up by the scoreboard (post_status_top)
+
     // A short status ("State saved") shown for a moment as a toast (toast.cpp), without a dialog.
     void post_status(const std::string& msg) {
         fprintf(stderr, "[status] %s\n", msg.c_str());
@@ -35,7 +37,16 @@ namespace blitz {
         pending_status = msg;
         last_status = msg;
         status_serial++;
+        status_top = false;  // post_status_top sets it again straight after
     }
+
+    // A status up by the scoreboard (toast.cpp toast_place: the top right on a computer), not the bottom right, where it
+    // would cover the play pages' slots: overtime's notices (house_rules.cpp).
+    void post_status_top(const std::string& msg) {
+        post_status(msg);
+        status_top = true;
+    }
+    bool take_status_top() { return status_top.exchange(false); }
 
     // A status that stays up (toast.cpp) until release_status(): a load the game takes a while over (team, RG DS).
     std::atomic<int> hold_pending{0};  // 1 hold the next toast, 2 let it go (main.cpp)

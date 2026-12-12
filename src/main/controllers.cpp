@@ -108,6 +108,9 @@ namespace {
     std::array<bool, ports> rumble_on{};
     std::array<float, ports> rumble_level{};
     std::vector<SDL_Joystick*> virtual_pads;
+    // Player 1's controller went and nothing took port 1 (SDL ticks then; 0: player 1 has a controller, or never had one, or
+    // it was a phone's). player1_notice.cpp stops a game for it. Main thread writes, any thread reads.
+    std::atomic<uint32_t> p1_lost_at{0};
     std::mutex requests_mutex;
     std::vector<std::pair<bool, int>> requests;  // dev: (attach, virtual pad number) from any thread
     std::string menu_request;                    // dev: open Settings on this tab
@@ -319,6 +322,8 @@ namespace {
         for (auto it = pads.begin(); it != pads.end();) {
             if (!SDL_GameControllerGetAttached(it->controller)) {
                 pad_log("[pads] \"%s\" disconnected (player %d)\n", it->name.c_str(), it->port + 1);
+                // A phone controller (phone_pads.cpp) comes and goes with its page: not a lost player 1.
+                if (it->port == 0 && it->name.rfind("Phone ", 0) != 0) p1_lost_at = std::max<uint32_t>(SDL_GetTicks(), 1);
                 if (it->port >= 0) {
                     port_pad[it->port] = -1;
                     rumble_level[it->port] = 0;
@@ -372,6 +377,7 @@ namespace {
         for (Pad& p : pads) {
             if (p.port < 0 && std::find(port_pad.begin(), port_pad.end(), -1) != port_pad.end()) assign(p);
         }
+        if (port_pad[0] >= 0) p1_lost_at = 0;  // back, or another controller took port 1
         // Each port's controller family for the game's button icons. BLITZ_PAD_FAMILY=1:ps,2:xb,3:sw,4:n64
         // (dev) overrides ports, e.g. for virtual pads, which have no family of their own.
         static const std::array<int, ports> forced = [] {
@@ -731,6 +737,7 @@ namespace blitz {
     }
 
     void ui_late_init();  // launcher.cpp
+    bool player1_notice_to_settings();  // player1_notice.cpp: its notice up, Settings on the Players tab instead
 
     // Main thread, from update_gfx (about every millisecond); the device scan runs every 100 ms.
     void controllers_update() {
@@ -785,8 +792,10 @@ namespace blitz {
             fprintf(stderr, "[dev] %s.%s = %s\n", tab.c_str(), option.c_str(), value.c_str());
         }
         if (menu == "\ttoggle") {
-            // Settings up (it captures input), close it; else open it. Its context id throws before it's built.
-            if (recompui::is_context_capturing_input()) recompui::config::close();
+            // Settings up (it captures input), close it; else open it. Its context id throws before it's built. Over player
+            // 1's notice: Settings on the Players tab (player1_notice.cpp), as its Open Settings does.
+            if (player1_notice_to_settings()) {}
+            else if (recompui::is_context_capturing_input()) recompui::config::close();
             else if (ultramodern::is_game_started()) recompui::config::open();
         }
         else if (!menu.empty()) {
@@ -843,8 +852,10 @@ namespace blitz {
         //   × tapped takes a screenshot (on its release), and × held 3 s starts or stops a clip (the hidden recorder,
         //   recorder.cpp: the team, 2026-11-29 on Select, 12-02 on ×).
         // Select as the hotkey: Select + Start opens or closes Settings, and Select tapped alone does too: its press is held back
-        // and given to the menu on its release, if nothing else was pressed meanwhile. The Guide button (PS, Xbox, Home) does as
-        // well, unless that is the Fullscreen Button. Select is always the menu button when it isn't the hotkey.
+        // and given to the menu on its release, if nothing else was pressed meanwhile. The Guide button (PS, Xbox, Home) opens
+        // nothing (team, 2026-12-12: held, it turns a pad off, and it got in the way); it is only ever the Fullscreen Button,
+        // where that's picked. Select is always the menu button when it isn't the hotkey (and a DualSense's touchpad press,
+        // TOGGLE_MENU's default binding).
         // The others on the press. L3 + R3 alone is still the fullscreen button. While the hotkey is held the game gets no buttons
         // (read_controller) and the menu no events (ui_state.cpp, blitz_hotkey_held).
         {
@@ -861,12 +872,10 @@ namespace blitz {
             const int mode = hotkey_mode.load();
             uint32_t down = 0, raw = 0, others = 0;  // raw: the combo buttons on any pad, hotkey or not
             bool any_hotkey = false;
-            bool guide = false;
             {
                 std::lock_guard lock{pads_mutex};
                 for (const Pad& p : pads) {
                     auto pressed = [&](SDL_GameControllerButton b) { return SDL_GameControllerGetButton(p.controller, b) != 0; };
-                    if (pressed(SDL_CONTROLLER_BUTTON_GUIDE)) guide = true;
                     // Everything a press of which spoils a Select tap (any button but Select itself).
                     for (int b : {SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y,
                                   SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN, SDL_CONTROLLER_BUTTON_DPAD_LEFT,
@@ -942,12 +951,6 @@ namespace blitz {
                         }
                     }
                 }
-            }
-            // The Guide button: Settings, on its press (not where it's the Fullscreen Button).
-            {
-                static bool guide_was = false;
-                if (guide && !guide_was && fullscreen_button() != 2 && ultramodern::is_game_started()) blitz::toggle_menu();
-                guide_was = guide;
             }
             int now_op = 0;  // 1 save, 2 load, 3 next slot, 4 previous slot, 5 redo play, 6 next DS screen, 7 screenshot, 8 screen shape, 9 menu
             if (fresh & k_save) now_op = 1;
@@ -1104,7 +1107,11 @@ namespace blitz {
             show_port(p);
         }
         rumble_level[a] = rumble_level[b] = 0;
+        if (port_pad[0] >= 0) p1_lost_at = 0;  // Make Player 1 (or a Swap) gave port 1 a controller
     }
+
+    // Player 1's controller went and no other took its place: since when (SDL ticks), 0 if not.
+    uint32_t player1_lost_since() { return p1_lost_at.load(); }
 
     // The button icons a port's player sees in the game (button_glyphs.cpp, game thread): 0 PlayStation,
     // 1 Xbox, 2 Switch, 3 N64 (the game's own). Each player's controller, unless Button Icons picks one

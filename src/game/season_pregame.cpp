@@ -18,6 +18,7 @@
 // dialog's Back too.
 //
 // No game state is touched while the screen is up: nothing to save or restore beyond what the picker already keeps.
+namespace blitz { bool pregame_live_play_take(); }
 #if BLITZ_MODERN
 #include <atomic>
 #include <chrono>
@@ -38,6 +39,7 @@
 #include "elements/ui_button.h"
 #include "ultramodern/ultramodern.hpp"
 #include "../main/ui_kit.h"
+#include "team_store.h"
 
 extern "C" {
     void ovl_b_func_802FDEF4(uint8_t* rdram, recomp_context* ctx);  // the week builder: (week, out)
@@ -61,6 +63,10 @@ namespace blitz {
     void uniform_season_pick(uint8_t* rdram, int side, int slot, int set);
     bool crew_pregame_start(const std::string& mine, const std::string& cpu);  // crew.cpp
     int crew_pregame_state();
+    std::string crew_team_of_slot(int slot);    // crew.cpp: a franchise, or a league pak's team id
+    bool playoffs_only_mode();                  // adv_mode.cpp: a league pak's bracket as the season
+    std::string adv_playoffs_title();           // adv_engine.cpp: the bracket's title ("" none)
+    std::string adv_playoffs_round(int week);   //   and a week's round name
 }
 
 namespace {
@@ -135,6 +141,7 @@ namespace {
     }
 
     std::string franchise(int slot) {
+        if (blitz::league_active()) return blitz::crew_team_of_slot(slot);  // Playoffs only: the pak's team id
         const auto& f = blitz::team_franchises();
         int t = slot >= 0 ? blitz::team_of_slot(slot) : -1;
         return t >= 0 && (size_t)t < f.size() ? f[(size_t)t] : "";
@@ -147,6 +154,16 @@ namespace {
 }
 
 namespace blitz {
+    // Team select in a Season this screen plays (the 2026 Season, Standard or Advanced, and a league pak's Playoffs):
+    // Season reaches team select only at a new season (NEW), where the player picks the team for the whole season, and
+    // each game comes through this screen, which has the uniforms and Pick Your Crew. So team select there has neither
+    // (team, 1.1.0 beta: "that shouldn't show until it's time to do an actual game"). A Season this screen doesn't play
+    // (another content pack) keeps the Uniform Picker at team select, the only place it has.
+    bool season_team_pick(uint8_t* rdram) {
+        if (rdram == nullptr || MEM_W(0, guest(game_mode)) != 2 || original_game()) return false;
+        return league_active() ? playoffs_only_mode() : active_pack_id() == "blitz2026";
+    }
+
     // Game thread (dev_input.cpp's get_input, before injected presses): the latch above.
     void pregame_input_filter(int port, uint16_t* buttons) {
         if (port < 0 || port > 3) return;
@@ -165,8 +182,10 @@ namespace blitz {
 }
 
 extern "C" int blitz_season_pregame(uint8_t* rdram, recomp_context* ctx) {
-    if (MEM_W(0, guest(game_mode)) != 2 || blitz::original_game() || blitz::league_active() ||
-        blitz::active_pack_id() != "blitz2026" || (!uniforms_on() && !crew_on())) {
+    // The 2026 Season's, and a league pak's Playoffs (its bracket as the season: adv_engine.cpp).
+    bool league = blitz::league_active();
+    if (MEM_W(0, guest(game_mode)) != 2 || blitz::original_game() || (league && !blitz::playoffs_only_mode()) ||
+        (!league && blitz::active_pack_id() != "blitz2026") || (!uniforms_on() && !crew_on())) {
         return 0;
     }
     int user = (uint8_t)MEM_B(0, guest(rec_team)), week = (uint8_t)MEM_B(0, guest(rec_week));
@@ -388,8 +407,18 @@ namespace {
         bool adv = blitz_adv != 0;
         int regular = adv ? 18 : 17;
         std::string week = game.week < regular ? "WEEK " + std::to_string(game.week + 1) : "PLAYOFFS";
-        pg.eyebrow->set_text("SEASON · " + week + " · BEFORE THE GAME");
         std::string mine = upper(blitz::team_display_name(game.f[0])), cpu = upper(blitz::team_display_name(game.f[1]));
+        if (blitz::league_active()) {  // Playoffs only: the bracket's round, the teams by team select's names
+            std::string title = blitz::adv_playoffs_title();
+            pg.eyebrow->set_text(upper(title.empty() ? std::string("Playoffs") : title) + " · " + upper(blitz::adv_playoffs_round(game.week)) +
+                                 " · BEFORE THE GAME");
+            if (uint8_t* rdram = blitz::monitor_rdram()) {
+                std::string a = blitz::teamdata::live::list_name(rdram, game.slot[0]), b = blitz::teamdata::live::list_name(rdram, game.slot[1]);
+                if (!a.empty()) mine = upper(a);
+                if (!b.empty()) cpu = upper(b);
+            }
+        }
+        else pg.eyebrow->set_text("SEASON · " + week + " · BEFORE THE GAME");
         pg.title->set_text(mine + " VS " + cpu);  // as the VS screen has them: the player on the left
         if (uniforms_on()) {
             for (int s = 0; s < 2; s++) {
@@ -527,6 +556,10 @@ namespace blitz {
             pg.shown = true;
             return;
         }
+        if (pg.shown && pregame_live_play_take()) {  // live PREGAME play
+            play();
+            return;
+        }
         // Start plays, without hunting for the button: any player's (as on Pick Your Crew's panel).
         static bool start_was_down = false;
         bool start_down = false;
@@ -546,5 +579,15 @@ namespace blitz {
 #include <cstdint>
 namespace blitz {
     void pregame_input_filter(int, uint16_t*) {}
+    bool season_team_pick(uint8_t*) { return false; }
 }
 #endif
+
+// Live command PREGAME play (dev_input.cpp): the shown pre-game screen's Play, as Start (tests; the live harness's
+// presses reach the game, not the app's screens).
+#include <atomic>
+namespace blitz {
+    namespace { std::atomic<bool> live_play{false}; }
+    void pregame_live_play() { live_play = true; }
+    bool pregame_live_play_take() { return live_play.exchange(false); }
+}

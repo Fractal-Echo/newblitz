@@ -14,6 +14,7 @@
 //   engine switch          x      x                                     (Classic <-> Modern in one install)
 //   screenshots (F12)      x      x                                     (phones and consoles have their own)
 //   touch controls                              x      x
+//   share sheet                                 x      x                (the champion screen's Share; computers: Save Image)
 //   keyboard and mouse     x      x       x                  (x)        (Android: when one is plugged in)
 //   two screens: none of these columns (BLITZ DS is its own build); the PSP has one 480x272 screen
 #ifndef BLITZ_PLATFORM_H
@@ -66,8 +67,11 @@
 #   define BLITZ_HAS_ENGINE_SWITCH 1
 #   define BLITZ_HAS_SCREEN_CAPTURE 1
 #endif
-#if defined(BLITZ_PLATFORM_PHONE)
+#if defined(BLITZ_PLATFORM_PHONE) || defined(BLITZ_DEV_TOUCH)  // BLITZ_DEV_TOUCH: a computer build (cmake -DCMAKE_CXX_FLAGS=-DBLITZ_DEV_TOUCH) that draws the touch controls, for looking at them
 #   define BLITZ_HAS_TOUCH_CONTROLS 1
+#endif
+#if defined(BLITZ_PLATFORM_PHONE)
+#   define BLITZ_HAS_SHARE_SHEET 1   // the system's share sheet: blitz::share_image (blitz_media.h)
 #endif
 
 namespace blitz::platform {

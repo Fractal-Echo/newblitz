@@ -68,11 +68,13 @@ class SettingsLayout(unittest.TestCase):
         configs = {
             "general": self.general | OTHER_BRANCHES,
             "party": option_ids("tournament.cpp", "c"),
+            "playoffs": option_ids("playoff.cpp", "c"),
         }
         for config, option, tab, _first, _section in self.rows:
             self.assertIn(config, configs, f"{config}/{option}: a config this test doesn't know")
             self.assertIn(option, configs[config], f"{config}/{option} is placed on {tab} but not defined")
         self.assertEqual({o for c, o, *_ in self.rows if c == "party"}, configs["party"], "Bracket's rows, all on Teams")
+        self.assertEqual({o for c, o, *_ in self.rows if c == "playoffs"}, configs["playoffs"], "Playoffs' rows, all on Teams")
 
     def test_tabs_exist(self):
         tabs = {r[2] for r in self.rows}
@@ -137,6 +139,7 @@ class TeamsRows(unittest.TestCase):
 
     def test_nfl_rows_hide_for_a_league(self):
         self.assertIn('season.update_option_hidden("rosters", o || league)', self.adv)
+        # 1.0.11 added CPU Skill (Teams' live NFL skill) to the NFL-only rows.
         self.assertRegex(self.adv, r'\{"lineups", "roster_room", "cpu_skill"\}\) season\.update_option_hidden\(id, o \|\| none \|\| league\)')
 
     def test_restart_watch(self):

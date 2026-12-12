@@ -50,6 +50,7 @@ namespace blitz {
     std::vector<std::string> team_franchises();  // content_pack_tp.cpp
     uint64_t adv_season_seed();                // adv_season.cpp
     uint64_t adv_schedule_fingerprint();       // adv_engine.cpp
+    bool playoffs_only_mode();                 // adv_mode.cpp: a league pak's bracket as the season
     void adv_set_season_seed(uint64_t seed);
     void pak_season_save_begin(int slot);  // controller_pak.cpp: the stub guard lets this slot change
     void pak_season_save_end();
@@ -237,7 +238,8 @@ namespace {
             uint32_t slot = slots + k * record_size;
             if (sidecar_in[k]) {
                 wr8(rdram, slot + 0, sidecar_in[k]->core[0]);
-                wr8(rdram, slot + 1, std::min<uint8_t>(sidecar_in[k]->core[1], 21));  // shown +1; "week 22" = over, as in the game
+                // shown +1; "week 22" = over, as in the game (a bracket's line says it's done: adv_engine.cpp blitz_adv_slot_line)
+                wr8(rdram, slot + 1, std::min<uint8_t>(sidecar_in[k]->core[1], blitz::playoffs_only_mode() ? 22 : 21));
             }
             else if (hidden[k]) {
                 wr8(rdram, slot + 0, 0xFF);
@@ -262,6 +264,7 @@ namespace {
     // Team indices follow the content pack's order. If it changed since the save, move every
     // team-indexed part of the record: the user's team, the stats rows and the playoff seeds.
     bool remap(std::vector<uint8_t>& core, const std::array<std::string, team_count>& saved) {
+        if (blitz::playoffs_only_mode()) return true;  // a league pak's order is in the fingerprint (adv_engine.cpp)
         const std::vector<std::string>& now = blitz::team_franchises();
         if (now.size() != team_count) return false;
         std::array<int, team_count> to{};
@@ -297,6 +300,8 @@ namespace {
 }
 
 namespace blitz {
+    uint64_t adv_current_season_id() { return season_id; }  // 0 until a season is started or loaded (playoff.cpp's bracket view)
+
     // New season (adv_season.cpp's reset hook).
     void adv_save_new_season() {
         std::random_device rd;

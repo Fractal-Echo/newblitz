@@ -295,7 +295,19 @@ ultramodern::renderer::WindowHandle create_window(ultramodern::gfx_callbacks_t::
     window = SDL_CreateWindow(blitz::program_name.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         width, height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN | SDL_WINDOW_ALLOW_HIGHDPI);
 #else
-    window = SDL_CreateWindow(blitz::program_name.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+    // Dev: BLITZ_WINDOW_DISPLAY=<index> or <part of a display's name> ("Built-in") opens the window centred there, so a
+    // test copy stays off the screen someone is using.
+    int where = SDL_WINDOWPOS_CENTERED;
+    if (const char* d = getenv("BLITZ_WINDOW_DISPLAY"); d && *d) {
+        int index = -1;
+        for (int i = 0; i < SDL_GetNumVideoDisplays() && index < 0; i++) {
+            const char* name = SDL_GetDisplayName(i);
+            if (name && strcasestr(name, d)) index = i;
+        }
+        if (index < 0 && *d >= '0' && *d <= '9') index = atoi(d);
+        if (index >= 0 && index < SDL_GetNumVideoDisplays()) where = SDL_WINDOWPOS_CENTERED_DISPLAY(index);
+    }
+    window = SDL_CreateWindow(blitz::program_name.c_str(), where, where,
         width, height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_METAL | SDL_WINDOW_ALLOW_HIGHDPI);
 #endif
 
@@ -343,11 +355,14 @@ namespace blitz {
     std::string take_status();
     void post_status(const std::string& msg);
     void toast_show(const std::string& message);  // toast.cpp
+    void toast_place(bool top);                     // toast.cpp: the next status at the top right (true) or bottom right
+    bool take_status_top();                         // notices.cpp
     void toast_hold(bool on);
     int take_status_hold();                       // notices.cpp
     void toast_update();
     void replay_update();              // replay_screen.cpp
     void settings_hold_update();       // settings_hold.cpp: the game held under Settings
+    void player1_notice_update();      // player1_notice.cpp: player 1's controller gone in a game
     void checkpoint_startup_prompt();  // checkpoint.cpp
     void savestate_startup_prompt();   // savestate.cpp
     bool savestate_quit_prompt();
@@ -365,6 +380,9 @@ namespace blitz {
     void crew_update();                // crew.cpp (Modern)
     void season_pregame_update();      // season_pregame.cpp (Modern)
     void team_select_bar_update();     // team_select_bar.cpp: team select's prompt bar and Difficulty popup
+    void playoff_screen_update();      // playoff_screen.cpp: the bracket screen and team select's PLAYOFFS label
+    void season_bracket_entry_update();  // season_bracket_entry.cpp: Season's View Bracket (a league pak's Playoffs)
+    void playoff_champion_update();    // playoff_champion.cpp: the champion screen (every frame: its entrance is animated)
     void party_tab_refresh();  // tournament.cpp
     bool checkpoint_quit_prompt();
     void autopilot_update();           // autopilot.cpp
@@ -443,6 +461,7 @@ void update_gfx(void*) {
     blitz::ui_step("autopilot");
     blitz::autopilot_update();
     blitz::soft_restart_ui_update();
+    blitz::playoff_champion_update();
     // First-time hints (hints.cpp), a few times a second.
     {
         static Uint32 last = 0;
@@ -463,6 +482,8 @@ void update_gfx(void*) {
 #ifdef _WIN32
             blitz::swgfx::hold_config();
 #endif
+            blitz::playoff_screen_update();
+            blitz::season_bracket_entry_update();
         }
     }
     blitz::ui_step("toasts, replay, screens");
@@ -470,10 +491,15 @@ void update_gfx(void*) {
     // Statuses (save states, Redo Play) show as a toast at the bottom right for a moment.
     rom_message_toast();  // an import's message, the game having started straight away
     std::string status = blitz::take_status();
-    if (!status.empty() && ultramodern::is_game_started()) blitz::toast_show(status);
+    bool status_top = blitz::take_status_top();  // overtime's notices: up by the scoreboard (notices.cpp)
+    if (!status.empty() && ultramodern::is_game_started()) {
+        blitz::toast_place(status_top);
+        blitz::toast_show(status);
+    }
     if (int h = blitz::take_status_hold(); h != 0) blitz::toast_hold(h == 1);  // a load's notice stays up (notices.cpp)
     blitz::toast_update();
     blitz::replay_update();
+    blitz::player1_notice_update();  // first: its notice holds the game as Settings does
     blitz::settings_hold_update();
     blitz::touch_controls_update(window);
     blitz::fps_update();
@@ -1032,6 +1058,50 @@ namespace blitz {
     std::string league_id();                                       // season_settings.cpp: League's pack id ("" the NFL)
     void set_league(const std::string& id);                        // season_settings.cpp
 #endif
+    struct LeaguePlayoff;
+    const LeaguePlayoff* league_playoff();  // league_rules.h: the league pak's playoff, or nullptr
+}
+
+// `--prepare <file>` (1.1.0): RecompLauncher's setup step (platform/recomplauncher: "prepare"). The player's ROM, checked and
+// stored exactly as --import-rom and Load ROM do, with no window, no audio and no question asked. Prints what the launcher
+// reads: "progress <0..1> <text>" lines, and for a file that isn't the game "wrong-input game <the reason a player gets
+// in the app>", then exits 1. Exit 0: the ROM is stored (one already stored and the same is simply stored again: a second).
+// Not in the log (blitz.log is the last real run's): its lines go to the launcher's pipes.
+static bool prepare_requested = false;
+static const char* prepare_file = nullptr;
+
+static int headless_prepare(const char* file) {
+    auto progress = [](double fraction, const std::string& text) {
+        fprintf(stdout, "progress %.2f %s\n", fraction, text.c_str());
+        fflush(stdout);
+    };
+    if (file == nullptr || *file == 0) {
+        fprintf(stdout, "--prepare needs the ROM file: --prepare <file>\n");
+        fflush(stdout);
+        return 2;
+    }
+    progress(0.0, "Reading your NFL Blitz 2000 cartridge");
+    std::error_code ec;
+    std::filesystem::create_directories(recompui::file::get_app_folder_path(), ec);
+    std::u8string game_id = blitz::game_id;
+    progress(0.1, "Checking it and storing it for New Blitz");
+    const recomp::RomValidationError result = import_rom(file, game_id);
+    if (result == recomp::RomValidationError::Good) {
+        progress(1.0, last_import_upgraded ? "Stored (the v1.0 cartridge, updated to v1.1)" : "Stored");
+        fprintf(stdout, "[prepare] %s\n", last_import_upgraded ? v10_note : "the ROM is stored");
+        fflush(stdout);
+        return 0;
+    }
+    std::string said = rom_error_text(result);
+    for (char& c : said) if (c == '\n' || c == '\r') c = ' ';
+    if (result == recomp::RomValidationError::OtherError) {  // the file is fine; this PC couldn't keep a copy
+        fprintf(stdout, "%s\n", said.c_str());
+    }
+    else {
+        fprintf(stdout, "wrong-input game %s\n", said.c_str());
+    }
+    fflush(stdout);
+    return 1;
 }
 
 // `--export-rom <arcade|season|full|ask>` (1.0.11): an N64 ROM with no window and no graphics (export_rom.cpp's
@@ -1198,7 +1268,8 @@ static int headless_export(const char* kind_arg) {
             buttons.push_back({SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, -1, "Cancel"});
             const SDL_MessageBoxData box{SDL_MESSAGEBOX_INFORMATION | SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT, nullptr, "Whose ROM?",
                                          "Make a cart of the NFL 2026 season, or of a league pak you've installed. A league "
-                                         "pak's cart plays its teams in Arcade and Tournament.",
+                                         "pak's cart plays its teams in Arcade and Tournament (and its Playoffs, if it has "
+                                         "them, on Lite: Season or Full).",
                                          (int)buttons.size(), buttons.data(), nullptr};
             int chosen = -1;
             if (SDL_ShowMessageBox(&box, &chosen) != 0 || chosen < 0) {
@@ -1212,8 +1283,9 @@ static int headless_export(const char* kind_arg) {
             blitz::set_league(league_pick);
         }
     }
-    // A league pak's cart is one kind (the app's Export does the same): Arcade and Tournament, Lite: Arcade's room.
-    const bool league_cart = !league_pick.empty();
+    // A league pak's cart is one kind (the app's Export does the same): Arcade and Tournament, Lite: Arcade's room. A pak
+    // with Playoffs (1.1.0) takes any kind: Lite: Season and Full play its bracket.
+    const bool league_cart = !league_pick.empty() && blitz::league_playoff() == nullptr;
 #else
     const bool league_cart = false;
     const std::string league_before;
@@ -1229,6 +1301,7 @@ static int headless_export(const char* kind_arg) {
     }
     if (ask && !league_cart) {
         const bool league = blitz::league_active();
+        const bool po = league && blitz::league_playoff() != nullptr;  // Lite: Season and Full carry it
         const SDL_MessageBoxButtonData buttons[] = {
             {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 3, "Lite: Arcade"},
             {0, 1, "Lite: Season"},
@@ -1236,7 +1309,11 @@ static int headless_export(const char* kind_arg) {
             {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, -1, "Cancel"},
         };
         const std::string text =
-            league ? std::string("A cart for your league pak: Arcade and Tournament. Lite: Arcade fits any N64 and every "
+            po
+                ? std::string("A cart for your league pak. Lite: Arcade: every uniform, Arcade and Tournament, no Playoffs; "
+                              "any N64 or emulator.\n\nLite: Season: the pak's Playoffs too, with home and away uniforms. "
+                              "Any N64.\n\nFull: everything. On a real N64 the Playoffs need an Expansion Pak.")
+            : league ? std::string("A cart for your league pak: Arcade and Tournament. Lite: Arcade fits any N64 and every "
                                  "emulator.")
                    : std::string("Lite: Arcade: every uniform; Arcade, Tournament and the game's own Season. Any N64 or "
                                  "emulator.\n\nLite: Season: the 2026 season, with the 2026 home and away uniforms. Any N64.\n\n"
@@ -1244,7 +1321,8 @@ static int headless_export(const char* kind_arg) {
                                  "other mupen64plus emulators: pick a Lite.");
         const SDL_MessageBoxButtonData league_buttons[] = {buttons[0], buttons[3]};  // a league cart: Lite: Arcade
         const SDL_MessageBoxData box{SDL_MESSAGEBOX_INFORMATION | SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT, nullptr, "Which ROM?",
-                                     text.c_str(), league ? 2 : 4, league ? league_buttons : buttons, nullptr};
+                                     text.c_str(), league && !po ? 2 : 4,
+                                     league && !po ? league_buttons : buttons, nullptr};
         int chosen = -1;
         if (SDL_ShowMessageBox(&box, &chosen) != 0 || chosen < 0) {
             fprintf(stderr, "[export] cancelled\n");
@@ -1702,6 +1780,10 @@ int main(int argc, char** argv) {
     }
 #if defined(BLITZ_PLATFORM_DESKTOP)
     for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--prepare") == 0) {
+            prepare_requested = true;
+            prepare_file = i + 1 < argc && argv[i + 1][0] != '-' ? argv[i + 1] : nullptr;
+        }
         if (strcmp(argv[i], "--export-rom") == 0) export_rom_kind = i + 1 < argc && argv[i + 1][0] != '-' ? argv[i + 1] : "ask";
         if (strcmp(argv[i], "--league") == 0 && i + 1 < argc) export_league_arg = argv[i + 1];
     }
@@ -1721,6 +1803,9 @@ int main(int argc, char** argv) {
     recompui::programconfig::set_program_id(blitz::program_id);
     // From here on, output also goes to <app folder>/blitz.log (app_log.cpp), with crashes noted.
     BOOT_CRUMB("before log_init");
+#if defined(BLITZ_PLATFORM_DESKTOP)
+    if (!prepare_requested)  // --prepare (RecompLauncher's setup step) talks to the launcher's pipes and leaves the last run's log alone
+#endif
     blitz::log_init(recompui::file::get_app_folder_path(), version_string);
     BOOT_CRUMB("after log_init");
 #ifdef _WIN32
@@ -1739,6 +1824,19 @@ int main(int argc, char** argv) {
 #endif
     // A Reset Data or Restore that didn't finish on the way out last time (reset_data.cpp): before anything reads the folder.
     blitz::reset_data_pending(recompui::file::get_app_folder_path(), "start");
+#if defined(BLITZ_PLATFORM_DESKTOP)
+    if (prepare_requested) {  // RecompLauncher's setup step: the ROM stored, with no window and no audio, then out
+        recomp::register_config_path(recompui::file::get_app_folder_path());
+        supported_games[0].game_id = blitz::game_id;  // as after the static initializers, below
+        supported_games[0].mod_game_id = blitz::mod_game_id;
+        supported_games[0].display_name = blitz::display_name;
+        for (const auto& game : supported_games) recomp::register_game(game);
+        const int code = headless_prepare(prepare_file);
+        fflush(stdout);
+        fflush(stderr);
+        std::_Exit(code);
+    }
+#endif
     // League settings a Save Sync import brought (save_sync.cpp): before the settings are read.
     blitz::save_sync_at_start(recompui::file::get_app_folder_path());
     blitz::firstrun_app_up(recompui::file::get_app_folder_path(), version_string);  // [firstrun] line 1

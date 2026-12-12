@@ -39,6 +39,7 @@ extern "C" int blitz_app_in_background(void);
 extern "C" { extern volatile int blitz_replay_keep_presenting; }  // lib/rt64 rt64_blitz_replay.cpp
 
 namespace blitz {
+    bool player1_notice_holding();  // player1_notice.cpp: player 1's controller gone, its notice up
     bool replay_is_open();  // replay_screen.cpp
     uint64_t game_frames();  // fps_counter.cpp: the game's swaps this launch
 }
@@ -135,9 +136,12 @@ namespace blitz {
         }
         catch (const std::exception&) {
         }
+        // Player 1's notice holds the game the same way, whatever Freeze Game in Settings says: the game needs him.
+        const bool notice = player1_notice_holding();
+        open = open || notice;
         // A game that has drawn: not one still booting under a Settings opened from the launcher or setup.
-        const bool eligible = settings_freeze_on.load() && ultramodern::is_game_started() && game_frames() > 0 && !replay_is_open() &&
-                              !blitz_app_in_background();
+        const bool eligible = (settings_freeze_on.load() || notice) && ultramodern::is_game_started() && game_frames() > 0 &&
+                              !replay_is_open() && !blitz_app_in_background();
         // Graphics: what the renderer uses now (Apply, Fullscreen, TV Mode), compared each tick.
         {
             const ultramodern::renderer::GraphicsConfig& g = ultramodern::renderer::get_graphics_config();
@@ -151,7 +155,8 @@ namespace blitz {
             mark_state = Mark::none;
             redraw_pending = false;
             blitz_savestate_quiet(1);  // the mark's own notices stay off the screen
-            fprintf(stderr, "[settings] hold: Settings up, the game holds%s\n", settings_redraw_possible() ? "" : " (no live redraw here)");
+            fprintf(stderr, "[settings] hold: %s up, the game holds%s\n", notice ? "player 1's notice" : "Settings",
+                    settings_redraw_possible() ? "" : " (no live redraw here)");
             return;
         }
         if ((!open || !eligible) && want.load()) {
@@ -162,7 +167,7 @@ namespace blitz {
             mark_state = Mark::none;
             redraw_pending = false;
             blitz_savestate_quiet(0);
-            fprintf(stderr, "[settings] hold: %s, the game carries on\n", !open ? "Settings closed" : "no longer wanted");
+            fprintf(stderr, "[settings] hold: %s, the game carries on\n", !open ? "Settings (or the notice) closed" : "no longer wanted");
             return;
         }
         if (!want.load()) return;

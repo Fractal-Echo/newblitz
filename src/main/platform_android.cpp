@@ -495,6 +495,19 @@ namespace blitz {
         a.env->DeleteLocalRef(t);
     }
 
+    // The champion screen's Share: the system's share sheet with the PNG and a line of text (BlitzActivity.shareImage).
+    void share_image(const std::filesystem::path& png, const std::string& text) {
+        Activity a;
+        if (!a) return;
+        jmethodID m = a.method("shareImage", "(Ljava/lang/String;Ljava/lang/String;)V");
+        if (!m) return;
+        jstring p = a.env->NewStringUTF(png.string().c_str()), t = a.env->NewStringUTF(text.c_str());
+        a.env->CallStaticVoidMethod(a.cls, m, p, t);
+        a.failed("shareImage");
+        a.env->DeleteLocalRef(p);
+        a.env->DeleteLocalRef(t);
+    }
+
     void host_send_logs(const std::filesystem::path& zip) {
         Activity a;
         if (!a) return;

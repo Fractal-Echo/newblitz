@@ -282,6 +282,22 @@ namespace blitz::teamdata {
         }
         std::string list_name(uint8_t* rdram, int slot) { return rtext(rdram, at(select_names) + (uint32_t)slot * 16, 16); }
         void set_list_name(uint8_t* rdram, int slot, const std::string& s) { wtext_s(rdram, at(select_names) + (uint32_t)slot * 16, s, 16); }
+        void set_vs_helmet(uint8_t* rdram, int slot, int side, uint16_t id) {
+            if (slot < 0 || slot >= slot_count() || id == 0) return;
+            if (side == 0) {
+                w32(rdram, at(vs_left) + 4 * (uint32_t)slot, asset(id));
+                return;
+            }
+            // The right list (write_right_helmets): the slot's entry, else a spare one.
+            const int entries = relocated() || cart() ? blitz::engine32::vs_right_entries : vs_right_entries - 1;
+            const uint32_t teams_at = at(vs_right_teams), ids_at = at(vs_right_ids);
+            int k = -1;
+            for (int i = 0; i < entries && k < 0; i++) if ((int16_t)MEM_HU(0, g(teams_at + 2 * (uint32_t)i)) == slot) k = i;
+            for (int i = 0; i < entries && k < 0; i++) if (MEM_HU(0, g(teams_at + 2 * (uint32_t)i)) == 0x7FFF) k = i;
+            if (k < 0) return;
+            w16(rdram, teams_at + 2 * (uint32_t)k, (uint32_t)slot);
+            w32(rdram, ids_at + 4 * (uint32_t)k, asset(id));
+        }
         std::string city(uint8_t* rdram, int slot) { return rtext(rdram, rec(slot) + 0x30, 32); }
         std::string abbr(uint8_t* rdram, int slot) { return rtext(rdram, rec(slot) + 0x50, 4); }
         void set_abbr(uint8_t* rdram, int slot, const std::string& s) { wtext_s(rdram, rec(slot) + 0x50, s, 4); }

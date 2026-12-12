@@ -54,6 +54,7 @@ using json = nlohmann::json;
 namespace blitz {
     void post_notice(const std::string& msg);  // notices.cpp
     void post_status(const std::string& msg);  // notices.cpp: a toast once the game is up
+    std::filesystem::path active_pack_dir();   // content_pack_tp.cpp: the playing roster pack's folder, or empty
 #if BLITZ_MODERN
     void league_pak_arrived(const std::string& pak_id);  // league_select.cpp: "Play CFL 2026 now?"
     void league_notice(const std::string& header, const std::string& msg);  // season_settings.cpp: our modal
@@ -716,10 +717,36 @@ namespace blitz {
     }
 
     std::string pak_server() {
+        auto is_url = [](const std::string& v) { return v.rfind("https://", 0) == 0 || v.rfind("http://", 0) == 0; };
         std::string s;
         if (const char* e = getenv("BLITZ_PAK_SERVER"); e != nullptr) s = trimmed(e);  // tests ("" = none)
-        else s = trimmed(read_file(recompui::file::get_program_path() / "paks" / "server"));
-        if (s.rfind("https://", 0) != 0 && s.rfind("http://", 0) != 0) return {};
+        else {
+            // paks/server beside the app (the Makefile's pak_server_file). A copy without it (unpacked without the
+            // paks folder, or the file taken by antivirus: a Windows player's "this build has no New Blitz server",
+            // 2026-12-11) falls back to the address built in (CMake, from the same build/pak_server), and logs why.
+            const fs::path f = recompui::file::get_program_path() / "paks" / "server";
+            s = trimmed(read_file(f));
+            if (!is_url(s)) {
+                static std::atomic<bool> told{false};
+                if (!told.exchange(true)) {
+                    std::error_code ec;
+                    const bool there = fs::exists(f, ec);
+                    const unsigned long long size = there ? (unsigned long long)fs::file_size(f, ec) : 0;
+                    fprintf(stderr, "[paks] the server file %s: %s (%llu bytes)%s\n", f.string().c_str(),
+                            !there ? "missing" : s.empty() ? "empty or unreadable" : "not an address", ec ? 0ull : size,
+#ifdef BLITZ_PAK_SERVER_BUILTIN
+                            ", using the address built in"
+#else
+                            ", and this build has no address built in"
+#endif
+                    );
+                }
+#ifdef BLITZ_PAK_SERVER_BUILTIN
+                s = BLITZ_PAK_SERVER_BUILTIN;
+#endif
+            }
+        }
+        if (!is_url(s)) return {};
         if (s.back() != '/') s += '/';
         return s;
     }
@@ -914,6 +941,42 @@ namespace blitz {
         return season_pak_installed() && season_pak_flag("headshots", false) && catalog_switch("headshots");
     }
 
+    // The active league pak's own photos (league_headshots.h): its pak.json says "headshots": true (the pak is an installed
+    // one: packs/<id> inside paks/<id>, beside pak.json; a roster pack from the player's own packs folder has none, so no
+    // photos), and the season server's switch hasn't turned headshots off for everyone. Read once: a pak installed
+    // mid-session goes in at the next start.
+    static bool league_pak_says_headshots() {
+        static const bool pak_says = [] {
+            std::filesystem::path dir = active_pack_dir();  // <pak>/packs/<id>
+            if (dir.empty() || dir.parent_path().filename() != "packs") return false;
+            try {
+                std::ifstream in{dir.parent_path().parent_path() / "pak.json"};
+                json j = json::parse(in, nullptr, false);
+                return j.is_object() && j.value("id", "") == dir.filename().string() && j.value("headshots", false);
+            }
+            catch (...) { return false; }
+        }();
+        return pak_says;
+    }
+    bool league_headshots_allowed() { return league_pak_says_headshots() && catalog_switch("headshots"); }
+
+    // At launch (paks_at_launch), before the settings are registered: does any installed league pak's pak.json turn
+    // headshots on? Reads the pak.json files only. league_pak_says_headshots() loads the active roster pack, which asks
+    // the "season" settings, and those don't exist yet there (a release build with Roster Updates off crashed at launch
+    // with a league pak in: "Could not find config with ID 'season'"). Its once-only answer isn't fixed early either.
+    static bool any_league_pak_says_headshots() {
+        for (const InstalledPak& p : installed_paks()) {
+            if (p.id == season_pak_id) continue;
+            try {
+                std::ifstream in{p.dir / "pak.json"};
+                json j = json::parse(in, nullptr, false);
+                if (j.is_object() && j.value("headshots", false)) return true;
+            }
+            catch (...) {}
+        }
+        return false;
+    }
+
     bool live_rosters_on() {
 #if !BLITZ_MODERN
         return false;
@@ -1015,8 +1078,9 @@ namespace blitz {
             if (!started) fprintf(stderr, "[paks] a sync is already running\n");
             return;
         }
-        // Content updates off: no downloads. The catalog's switches still count for a pak whose headshots are on.
-        if (!season_pak_installed() || !season_pak_flag("headshots", false)) return;
+        // Content updates off: no downloads. The catalog's switches still count for a pak whose headshots are on (the season's,
+        // or the league pak that's playing), so the switch is read here.
+        if (!(season_pak_installed() && season_pak_flag("headshots", false)) && !any_league_pak_says_headshots()) return;
         std::thread([] {
             try {
                 json catalog;
