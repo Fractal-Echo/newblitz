@@ -61,6 +61,7 @@ namespace blitz {
     void request_restart();   // main.cpp
     void show_launcher();     // main.cpp
     void post_status(const std::string& msg);  // notices.cpp
+    bool ui_ready();  // firstrun.cpp: the launcher has drawn its first frames, so a screen can go up
     std::vector<std::filesystem::path> content_dirs_newest_first();  // content_dirs.cpp
     // controller_pak.cpp: a staged import in `folder`, now if its pak isn't open, else at the next start.
     bool pak_sync_apply(const std::filesystem::path& folder, bool& needs_restart, std::string& why);
@@ -1545,6 +1546,18 @@ namespace blitz {
                 dirty = true;
             }
         }
+        // Dev: BLITZ_OPEN_SAVES_EARLY=1 asks for the Saves menu on the very first tick, before the UI is up (as a cloud
+        // question found at start does): it must wait for blitz::ui_ready(), not crash (2026-12-18).
+        static bool early_checked = false;
+        if (!early_checked) {
+            early_checked = true;
+            if (getenv("BLITZ_OPEN_SAVES_EARLY") != nullptr) {
+                st = State{};
+                st.page = Menu;
+                dirty = true;
+                fprintf(stderr, "[sync] dev: Saves menu asked for at the first tick (ui_ready %d)\n", (int)blitz::ui_ready());
+            }
+        }
         if (request.exchange(false)) {
             st = State{};
             st.page = Menu;
@@ -1775,6 +1788,8 @@ namespace blitz {
         // A keyboard up for a code or an address (open_join_keyboard...): left on top. Drawing this page now put it over the
         // keyboard, which then couldn't be typed on (the team's Surface Duo, 2026-11-27); it's drawn when the keyboard closes.
         if (recompui::is_keyboard_open()) return;
+        // Not before the UI is up: a question found at start (a cloud conflict) waits for it, still dirty.
+        if (!blitz::ui_ready()) return;
         if (!dirty.exchange(false)) return;
         show();
     }

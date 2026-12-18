@@ -1,0 +1,17 @@
+--- a/src/video/uikit/SDL_uikitview.m	2026-12-12 20:03:20
++++ b/src/video/uikit/SDL_uikitview.m	2026-12-12 20:03:21
+@@ -380,6 +380,14 @@
+             return (SDL_Scancode)press.key.keyCode;
+         }
+     }
++#endif
++
++#if !TARGET_OS_TV
++    /* BlitzRecomp: on iPhone and iPad a press without a key isn't a keyboard's: iPadOS 26 hands a game controller's D-pad,
++       stick and buttons to the view as these too (arrows, Select, Menu, Play/Pause), on top of the GameController framework
++       SDL already reads them from, so they came through twice, the second time as Up/Down/Left/Right, Return, Escape and
++       Pause (the team's iPad mini, iPadOS 26.6.1, a GameSir X5s, 2026-12-12). There's no Apple TV remote here: no key. */
++    return SDL_SCANCODE_UNKNOWN;
+ #endif
+ 
+ #ifndef SDL_JOYSTICK_DISABLED

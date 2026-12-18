@@ -18,9 +18,10 @@ SITE = Path(__file__).resolve().parents[1]
 CFG = json.loads((SITE / "site.json").read_text())
 SHOTS_DIR = SITE / "assets/shots"
 
-PAGES = ["index", "download", "start", "features", "season", "contribute", "faq", "press", "privacy", "legal", "404"]
+PAGES = ["index", "download", "start", "features", "season", "cfp", "contribute", "faq", "press", "privacy", "legal", "404"]
 NAV = [("index", "Home", "/"), ("download", "Download", "/download.html"), ("start", "Get started", "/start.html"),
-       ("features", "Features", "/features.html"), ("season", "2026 Season", "/season.html"), ("faq", "FAQ", "/faq.html"),
+       ("features", "Features", "/features.html"), ("season", "2026 Season", "/season.html"), ("cfp", "CFP Challenge", "/cfp.html"),
+       ("faq", "FAQ", "/faq.html"),
        ("contribute", "Contribute", "/contribute.html")]
 
 esc = lambda s: html.escape(str(s), quote=True)
@@ -208,7 +209,7 @@ def footer():
       <p>A Blitz Recomp project. Free, non-commercial and open source (GPL-3.0).</p>
     </div>
     <nav class="footer-nav" aria-label="Footer">
-      <div><h2>Play</h2><ul><li><a href="/download.html">Download</a></li><li><a href="/start.html">Get started</a></li><li><a href="/features.html">Features</a></li><li><a href="/season.html">2026 Season</a></li></ul></div>
+      <div><h2>Play</h2><ul><li><a href="/download.html">Download</a></li><li><a href="/start.html">Get started</a></li><li><a href="/features.html">Features</a></li><li><a href="/season.html">2026 Season</a></li><li><a href="/cfp.html">CFP 2026 Challenge</a></li></ul></div>
       <div><h2>Help</h2><ul><li><a href="/faq.html">FAQ</a></li><li><a href="/start.html#controls">Controls</a></li><li><a data-link="discord" href="{esc(CFG['discord'])}">Discord</a></li><li><a data-link="repo:/issues" href="{repo}/issues">Report a bug</a></li><li><a href="/contribute.html">Contribute</a></li></ul></div>
       <div><h2>About</h2><ul><li><a href="/press.html">Press kit</a></li><li><a href="/privacy.html">Privacy</a></li><li><a href="/legal.html">Credits and legal</a></li><li><a data-link="repo" href="{repo}">Source code</a></li></ul></div>
       <div><h2>Follow</h2><ul><li><a data-link="youtube" href="{esc(CFG['youtube'])}">YouTube</a></li><li><a data-link="x" href="{esc(CFG['x'])}">X</a></li><li><a data-link="repo" href="{repo}">GitHub</a></li></ul></div>

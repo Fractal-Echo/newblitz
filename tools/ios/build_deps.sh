@@ -2,7 +2,8 @@
 # The iPhone build's libraries (docs/IOS_FEASIBILITY.md): SDL2 and FreeType, static for arm64 iOS 17+, into
 # build/ios/prefix. The same versions and sources as the Mac's tools/build_deps.sh (its downloads are reused).
 # SDL2 gets platform/ios/sdl2-uikit-scenes.patch: iOS 27 traps an app without the scene lifecycle at launch, and
-# SDL2's UIKit windows need to join the app's window scene to show.
+# SDL2's UIKit windows need to join the app's window scene to show. And platform/ios/sdl2-uikit-controller-presses.patch:
+# a UIKit press without a key (iPadOS 26 sends a game controller's that way too) is no keyboard key on iPhone and iPad.
 #   tools/ios/build_deps.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -22,6 +23,7 @@ common=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DC
 
 rm -rf "SDL2-$SDL2_VER" && tar xzf "$SRC/SDL2-$SDL2_VER.tar.gz"
 patch -s -p1 -d "SDL2-$SDL2_VER" < "$ROOT/platform/ios/sdl2-uikit-scenes.patch"
+patch -s -p1 -d "SDL2-$SDL2_VER" < "$ROOT/platform/ios/sdl2-uikit-controller-presses.patch"
 cmake -S "SDL2-$SDL2_VER" -B "SDL2-$SDL2_VER/build" "${common[@]}" -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF >/dev/null
 cmake --build "SDL2-$SDL2_VER/build" >/dev/null
 cmake --install "SDL2-$SDL2_VER/build" >/dev/null

@@ -1402,7 +1402,15 @@ namespace blitz {
 
     // The launcher's per-frame update (main.cpp on_launcher_update), with its frame count: the launcher's own ready
     // hook, not a timer. Line 4 on the first frame; at frame 30, setup starts when it's needed.
+    // The UI is up for a screen: the launcher has drawn its 30th frame (when Blitz Builder shows its first screen). Before
+    // that the renderer and the UI state may not exist yet: Cloud Sync's "saves don't carry on" question at start crashed
+    // a fast Windows PC five times running (2026-12-18, RmlRenderInterface impl and ui_state still null).
+    static std::atomic<bool> ui_up{false};
+    // A game running means the renderer (and the UI with it) is up too: some starts never show the launcher.
+    bool ui_ready() { return ui_up.load() || ultramodern::is_game_started(); }
+
     void firstrun_launcher_frame(int frame) {
+        if (frame >= 30) ui_up = true;
         if (frame == 1) {
             launcher_ready_at = SDL_GetTicks();
             log("launcher ready ms=%u", (unsigned)launcher_ready_at);

@@ -167,5 +167,23 @@
   "file": "creator-mode.png",
   "caption": "Settings → Media: your clips and Creator Mode's options",
   "what": "The Media tab: Clips, then Creator Mode (Beta) with Microphone, Mic Cleanup, Camera, Picture, Size and Format"
+ },
+ {
+  "slot": "cfp-bracket",
+  "file": "cfp-bracket.png",
+  "caption": "View Bracket: every round on one screen",
+  "what": "The CFP Challenge bracket: first round, quarterfinals, semifinals and championship, with seeds and team names, the top four seeds on byes"
+ },
+ {
+  "slot": "cfp-main-menu",
+  "file": "cfp-main-menu.png",
+  "caption": "The main menu, with the CFP pak as the League",
+  "what": "The game's main menu with Playoffs in place of Season and a CFP Challenge, New or Load button"
+ },
+ {
+  "slot": "cfp-playoffs-menu",
+  "file": "cfp-playoffs-menu.png",
+  "caption": "The Playoffs menu, ready for the first round",
+  "what": "The Playoffs menu reading Georgia Bulldogs in the first round, with Play Game, Results, Options, New, Load and Save"
  }
 ]

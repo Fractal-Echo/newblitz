@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.1
+
+A fix release: a start-up crash with Cloud Sync, and game controllers on iPad.
+
+- **New Blitz no longer crashes at start when Cloud Sync has a question for you.** When this device's saves and the
+  cloud's had both changed, the "which saves do you want?" screen could open before the app's menus had finished
+  loading, and on a fast PC the app closed at every start. Cloud Sync's screens now wait for the menus.
+- **Game controllers on iPad:** the D-pad, stick and buttons no longer also act as arrow keys (iPadOS 26 sent each
+  press twice, so the D-pad opened the Difficulty menu and other C-button screens).
+- **The button that closes Settings no longer also presses in the game behind it.** A button still held as Settings
+  closes is kept from the game until it's let go (□ to close Settings could pick a team at team select).
+
 ## 1.1.0
 
 Playoffs: a league pak can bring a bracket, and New Blitz plays it as a season. First up, the CFP 2026 Challenge, with

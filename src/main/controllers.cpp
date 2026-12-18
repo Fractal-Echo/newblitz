@@ -101,6 +101,13 @@ namespace {
     std::atomic<int> icon_mode{0};
     std::atomic<int> menu_owner{0};
     std::array<uint16_t, 4> last_buttons{};  // game thread (port_input)
+    // A menu that takes the controller (Settings, ...) closing: the buttons still held then are kept from the game until
+    // they're let go, so the □ that closed Settings isn't a press in the game too. At team select that □ was a pick (the team's
+    // iPad, 2026-12-12: the game held under Settings 1.6 s, so menu steps no longer took □ as team select's Back).
+    // Counted on the main thread (controllers_update), since the game reads nothing while it's held under Settings.
+    std::atomic<uint32_t> menu_closes{0};
+    std::array<uint32_t, 4> menu_closes_seen{};  // game thread (port_input)
+    std::array<uint16_t, 4> menu_close_held{};   // game thread: held as the menu closed, away from the game until let go
     std::mutex pads_mutex;          // pads is read by the game thread (input, rumble)
     std::vector<Pad> pads;
     std::array<SDL_JoystickID, ports> port_pad{-1, -1, -1, -1};
@@ -742,6 +749,12 @@ namespace blitz {
     // Main thread, from update_gfx (about every millisecond); the device scan runs every 100 ms.
     void controllers_update() {
         ui_late_init();
+        {
+            static bool capturing = false;
+            const bool now = recompui::is_context_capturing_input();
+            if (capturing && !now) menu_closes++;
+            capturing = now;
+        }
         hotkey_mode = std::clamp(hotkey_button(), 0, 2);
         blitz::ui::touch_only_refresh();  // ui_kit.cpp: what touch_only reads in the draw, which mustn't ask SDL
         std::vector<std::pair<bool, int>> todo;
@@ -1166,6 +1179,15 @@ namespace blitz {
             stylus_read(buttons);    // BLITZ DS's tiles (ds_stylus.cpp)
         }
         if (port >= 0 && port < ports) {
+            if (const uint32_t n = menu_closes.load(); n != menu_closes_seen[port]) {
+                menu_closes_seen[port] = n;
+                menu_close_held[port] = *buttons;
+                if (*buttons) fprintf(stderr, "[pads] player %d: 0x%04X held as the menu closed, kept from the game until let go\n", port + 1, *buttons);
+            }
+            if (const uint16_t m = menu_close_held[port]) {
+                menu_close_held[port] = *buttons & m;
+                *buttons &= (uint16_t)~m;
+            }
             if (*buttons & ~last_buttons[port]) menu_owner = port;  // a new press
             last_buttons[port] = *buttons;
         }
